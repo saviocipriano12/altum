@@ -22,10 +22,13 @@ import {
   PanelCard,
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
-import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
+import { getPipelineStageLabel, type PipelineStageDefinition } from "@/lib/pipeline";
+import { useTenantPipeline } from "../hooks/use-tenant-pipeline";
+import { TenantPipelineNotice } from "../components/tenant-pipeline-notice";
+import { AutomationStageFilters } from "./automation-stage-filters";
 import { getBusinessProfile, type BusinessProfileId } from "@/lib/business-profiles";
 import type { TenantAutomationActionType } from "@/lib/server/automations";
-import { AUTOMATION_ACTION_LIMIT, automationActivation, automationFieldNumber, automationSearchText, isActiveAutomation } from "@/lib/client-automation-rules";
+import { AUTOMATION_ACTION_LIMIT, automationActivation, automationFieldNumber, automationSearchText, isActiveAutomation, automationPipelineIssues, automationTemplateStageFilter } from "@/lib/client-automation-rules";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import styles from "./automation-workspace.module.css";
 import { AutomationShortcuts } from "./automation-shortcuts";
@@ -278,7 +281,7 @@ function sortActionDrafts(actions: ActionDraft[]) {
   });
 }
 
-function getActionSummary(action: {
+function resolveActionSummary(action: {
   type: AutomationActionType;
   title?: string;
   text?: string;
@@ -289,12 +292,12 @@ function getActionSummary(action: {
   taskType?: string;
   stageId?: string;
   reasonCode?: string;
-}) {
+}, stages: PipelineStageDefinition[]) {
   if (action.type === "create_task" || action.type === "follow_up") {
     const title = action.title || ACTION_LABELS[action.type];
     return typeof action.dueInHours === "number" ? `${title} · vence em ${action.dueInHours} h` : title;
   }
-  if (action.type === "move_stage") return action.stageId ? getPipelineStageLabel(action.stageId) : "Escolha a etapa de destino";
+  if (action.type === "move_stage") return action.stageId ? getPipelineStageLabel(action.stageId, stages) : "Escolha a etapa de destino";
   if (action.type === "alert_human") return action.title || action.text || "Notificação para a equipe";
   if (action.type === "add_note") {
     return action.text || "Nota automatica";
@@ -410,11 +413,7 @@ function normalizeDraft(draft: AutomationDraft) {
   };
 }
 
-function createTemplateDraft(key: AutomationTemplateKey, profile?: ReturnType<typeof getBusinessProfile>): AutomationDraft {
-  const normalizedStages = (profile?.pipeline.stages || []).map((stage) => normalizePipelineStageId(stage));
-  const firstStage = normalizedStages[0] || "captado";
-  const proposalStage = normalizedStages.find((stage) => ["proposta", "orcamento"].includes(stage)) || "proposta";
-  const closeStage = normalizedStages.find((stage) => ["fechamento", "negociacao", "onboarding", "ganho", "realizado"].includes(stage)) || "fechamento";
+function createTemplateDraft(key: AutomationTemplateKey, stages: PipelineStageDefinition[]): AutomationDraft {
 
   if (key === "reply_recovery") {
     return {
@@ -454,7 +453,7 @@ function createTemplateDraft(key: AutomationTemplateKey, profile?: ReturnType<ty
       trigger: "budget_approved",
       enabled: true,
       status: "active",
-      stageIn: [proposalStage, closeStage].filter(Boolean),
+      stageIn: automationTemplateStageFilter(key, stages),
       sourceInInput: "",
       channelInInput: "",
       aiNextActionInInput: "",
@@ -490,7 +489,7 @@ function createTemplateDraft(key: AutomationTemplateKey, profile?: ReturnType<ty
       trigger: "finance_paid",
       enabled: true,
       status: "active",
-      stageIn: [closeStage],
+      stageIn: automationTemplateStageFilter(key, stages),
       sourceInInput: "",
       channelInInput: "",
       aiNextActionInInput: "",
@@ -556,7 +555,7 @@ function createTemplateDraft(key: AutomationTemplateKey, profile?: ReturnType<ty
     trigger: "lead_created",
     enabled: true,
     status: "active",
-    stageIn: [firstStage],
+    stageIn: automationTemplateStageFilter(key, stages),
     sourceInInput: "",
     channelInInput: "whatsapp, meta_ads, google_ads, site_form",
     aiNextActionInInput: "",
@@ -635,10 +634,10 @@ function summarizeAutomationCadence(actions: AutomationItem["actions"]) {
     .join(" → ");
 }
 
-function getDraftConditionChips(draft: AutomationDraft) {
+function getDraftConditionChips(draft: AutomationDraft, stages: PipelineStageDefinition[]) {
   const chips: string[] = [];
 
-  draft.stageIn.forEach((stage) => chips.push(`Etapa ${getPipelineStageLabel(stage)}`));
+  draft.stageIn.forEach((stage) => chips.push(`Etapa ${getPipelineStageLabel(stage, stages)}`));
 
   draft.sourceInInput
     .split(",")
@@ -679,7 +678,7 @@ function getDraftActionIssue(action: ActionDraft) {
   return null;
 }
 
-function getDraftIssues(draft: AutomationDraft) {
+function getDraftIssues(draft: AutomationDraft, stages: PipelineStageDefinition[], pipelineReady: boolean) {
   const issues: string[] = [];
   if (!draft.name.trim()) issues.push("Dê um nome para o fluxo.");
   if (draft.trigger === "waiting_for_reply" && !draft.waitAtLeastHours.trim()) issues.push("Defina a janela mínima de espera.");
@@ -692,7 +691,7 @@ function getDraftIssues(draft: AutomationDraft) {
     const issue = getDraftActionIssue(action);
     if (issue) issues.push(`Etapa ${index + 1}. ${issue}`);
   });
-  return issues;
+  return [...issues, ...automationPipelineIssues(draft, stages, pipelineReady)];
 }
 
 export default function ClienteAutomacoesPage() {
@@ -729,10 +728,8 @@ function AutomationWorkspace() {
 
   const canManage = hasCapability("manage_automations");
   const businessProfile = useMemo(() => getBusinessProfile(businessProfileId), [businessProfileId]);
-  const stageOptions = useMemo(
-    () => businessProfile.pipeline.stages.map((stage) => ({ id: normalizePipelineStageId(stage) })),
-    [businessProfile]
-  );
+  const pipeline = useTenantPipeline(tenant?.tenantId, tenant?.userId, hasModule("crm"));
+  const getActionSummary = (action: Parameters<typeof resolveActionSummary>[0]) => resolveActionSummary(action, pipeline.stages);
 
   const loadData = useCallback(async () => {
     if (!tenant?.tenantId) return;
@@ -915,13 +912,14 @@ function AutomationWorkspace() {
   }
 
   function applyTemplate(key: AutomationTemplateKey) {
-    openEditor({ ...createTemplateDraft(key, businessProfile), ...automationActivation(false) });
+    if (!pipeline.ready) { setError("Atualize o funil da empresa antes de usar um modelo."); return; }
+    openEditor({ ...createTemplateDraft(key, pipeline.stages), ...automationActivation(false) });
   }
 
   async function saveAutomation() {
     if (!tenant?.tenantId || !canManage || mutation.current) return;
 
-    const issues = getDraftIssues(draft);
+    const issues = getDraftIssues(draft, pipeline.stages, pipeline.ready);
     if (issues.length) {
       setError(issues[0]);
       return;
@@ -965,6 +963,12 @@ function AutomationWorkspace() {
 
   async function patchAutomation(id: string, patch: ReturnType<typeof automationActivation>) {
     if (!tenant?.tenantId || !canManage || mutation.current) return;
+    if (patch.enabled) {
+      const rule = data.automations?.find(item => item.id === id);
+      if (!rule) return;
+      const issue = automationPipelineIssues({ stageIn: rule.conditions?.stageIn, actions: rule.actions }, pipeline.stages, pipeline.ready)[0];
+      if (issue) { setError(issue); return; }
+    }
     mutation.current = true;
 
     try {
@@ -1086,6 +1090,7 @@ function AutomationWorkspace() {
       </header>
       {notice ? <p role="status" className="text-sm">{notice}</p> : null}
       {loadError ? <p role="alert" className={styles.alert}>{loadError}{listLoaded ? " A lista abaixo é da última consulta." : ""}</p> : null}
+      <TenantPipelineNotice loading={pipeline.loading} error={pipeline.error} onReload={pipeline.refresh} />
       {loading ? <p role="status" className="flex items-center gap-2 text-sm"><Loader2 size={16} aria-hidden="true" className="animate-spin" /> Consultando fluxos…</p> : null}
 
       {tenant?.tenantId && canManage ? <AutomationShortcuts tenantId={tenant.tenantId}
@@ -1117,7 +1122,8 @@ function AutomationWorkspace() {
           <AutomationEditor
             draft={draft}
             setDraft={setDraft}
-            stageOptions={stageOptions.map((item) => item.id)}
+            stages={pipeline.stages}
+            pipelineReady={pipeline.ready}
             saving={saving}
             onCancel={closeEditor}
             onSave={() => void saveAutomation()}
@@ -1199,7 +1205,7 @@ function AutomationWorkspace() {
 
                   <div className="mt-3 flex flex-wrap gap-2">
                     {(automation.conditions?.stageIn || []).map((stage) => (
-                      <StateBadge key={`${automation.id}_${stage}`} label={getPipelineStageLabel(stage)} tone="neutral" />
+                      <StateBadge key={`${automation.id}_${stage}`} label={getPipelineStageLabel(stage, pipeline.stages)} tone="neutral" />
                     ))}
                     {(automation.conditions?.sourceIn || []).slice(0, 3).map((source) => (
                       <StateBadge key={`${automation.id}_${source}`} label={source} tone="neutral" />
@@ -1253,6 +1259,10 @@ function AutomationWorkspace() {
                   </details>
 
                   {canManage ? (
+                    <>
+                    {pipeline.ready && automationPipelineIssues({ stageIn: automation.conditions?.stageIn, actions: automation.actions }, pipeline.stages, true).map(issue => (
+                      <p key={issue} id={`rule-${automation.id}-stages`} className="mt-3 text-sm text-[var(--cliente-danger)]">{issue}</p>
+                    ))}
                     <div className="mt-4 flex flex-wrap gap-2">
                       <button
                         type="button"
@@ -1265,7 +1275,8 @@ function AutomationWorkspace() {
                       </button>
                       <button
                         type="button"
-                        disabled={Boolean(busyId) || editorOpen}
+                        disabled={Boolean(busyId) || editorOpen || (!isActiveAutomation(automation) && automationPipelineIssues({ stageIn: automation.conditions?.stageIn, actions: automation.actions }, pipeline.stages, pipeline.ready).length > 0)}
+                        aria-describedby={pipeline.ready && automationPipelineIssues({ stageIn: automation.conditions?.stageIn, actions: automation.actions }, pipeline.stages, true).length ? `rule-${automation.id}-stages` : undefined}
                         onClick={() =>
                           void patchAutomation(automation.id, automationActivation(!isActiveAutomation(automation)))
                         }
@@ -1283,6 +1294,7 @@ function AutomationWorkspace() {
                         Remover
                       </button>
                     </div>
+                    </>
                   ) : null}
                 </div>
               ))}
@@ -1557,15 +1569,15 @@ function AutomationWorkspace() {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <CardTitle
             title={businessProfile.label}
-            subtitle="As sugestões de etapas seguem o perfil atual da empresa."
+            subtitle="O perfil orienta as sugestões. As regras usam o funil configurado no CRM."
           />
         </div>
         <div className="mt-4 grid gap-3 xl:grid-cols-[1fr_1fr]">
           <div className="rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
-            <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Etapas mais importantes deste modo</p>
+            <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Etapas do funil da empresa</p>
             <div className="mt-3 flex flex-wrap gap-2">
-              {businessProfile.pipeline.stages.map((stage) => (
-                <StateBadge key={stage} label={getPipelineStageLabel(normalizePipelineStageId(stage))} tone="neutral" />
+              {pipeline.stages.map((stage) => (
+                <StateBadge key={stage.id} label={stage.label} tone="neutral" />
               ))}
             </div>
           </div>
@@ -1612,14 +1624,16 @@ function AutomationWorkspace() {
 function AutomationEditor({
   draft,
   setDraft,
-  stageOptions,
+  stages,
+  pipelineReady,
   saving,
   onCancel,
   onSave,
 }: {
   draft: AutomationDraft;
   setDraft: Dispatch<SetStateAction<AutomationDraft>>;
-  stageOptions: string[];
+  stages: PipelineStageDefinition[];
+  pipelineReady: boolean;
   saving: boolean;
   onCancel: () => void;
   onSave: () => void;
@@ -1634,8 +1648,9 @@ function AutomationEditor({
       })),
     [draft.actions]
   );
-  const conditionChips = useMemo(() => getDraftConditionChips(draft), [draft]);
-  const validationIssues = useMemo(() => getDraftIssues(draft), [draft]);
+  const getActionSummary = (action: Parameters<typeof resolveActionSummary>[0]) => resolveActionSummary(action, stages);
+  const conditionChips = useMemo(() => getDraftConditionChips(draft, stages), [draft, stages]);
+  const validationIssues = useMemo(() => getDraftIssues(draft, stages, pipelineReady), [draft, stages, pipelineReady]);
   const totalWaitInHours = useMemo(
     () => orderedDraftActions.reduce((sum, action) => sum + asNumber(action.waitInHours), 0),
     [orderedDraftActions]
@@ -1895,26 +1910,8 @@ function AutomationEditor({
       <div className="mt-4 rounded-2xl border border-[var(--cliente-border)] bg-[var(--cliente-panel-soft)] p-4">
             <p className="text-sm font-semibold text-[var(--cliente-card-text)]">Filtros do fluxo</p>
         <div className="mt-3 grid gap-3 md:grid-cols-6">
-          <label className="space-y-2 text-xs text-[var(--cliente-card-text-soft)]">
-            <span>Etapas alvo</span>
-            <select
-              multiple
-              value={draft.stageIn}
-              onChange={(event) =>
-                setDraft((current) => ({
-                  ...current,
-                  stageIn: Array.from(event.target.selectedOptions).map((item) => item.value),
-                }))
-              }
-              className="client-input min-h-[132px] w-full px-3 py-2 text-sm"
-            >
-              {stageOptions.map((stage) => (
-                <option key={stage} value={stage}>
-                  {getPipelineStageLabel(stage)}
-                </option>
-              ))}
-            </select>
-          </label>
+          <AutomationStageFilters stages={stages} selected={draft.stageIn} disabled={!pipelineReady || saving}
+            onChange={stageIn => setDraft(current => ({ ...current, stageIn }))} />
 
           <label className="space-y-2 text-xs text-[var(--cliente-card-text-soft)]">
             <span>Origens (separadas por virgula)</span>
@@ -2109,10 +2106,11 @@ function AutomationEditor({
                     </>
                   ) : null}
 
-                  {action.type === "move_stage" ? <select aria-label={`Etapa de destino da ação ${index + 1}`} value={action.stageId || ""}
+                  {action.type === "move_stage" ? <select aria-label={`Etapa de destino da ação ${index + 1}`} value={action.stageId || ""} disabled={!pipelineReady || saving}
                     onChange={event => updateAction(index, { stageId: event.target.value })} className="client-input min-w-0 px-3 py-2 text-sm">
                     <option value="">Etapa de destino</option>
-                    {[...new Set([...stageOptions, ...(action.stageId ? [action.stageId] : [])])].map(stage => <option key={stage} value={stage}>{getPipelineStageLabel(stage)}</option>)}
+                    {stages.map(stage => <option key={stage.id} value={stage.id}>{stage.label}</option>)}
+                    {action.stageId && !stages.some(stage => stage.id === action.stageId) ? <option value={action.stageId} disabled>{action.stageId} · etapa anterior</option> : null}
                   </select> : null}
 
                   {action.type === "alert_human" ? <>

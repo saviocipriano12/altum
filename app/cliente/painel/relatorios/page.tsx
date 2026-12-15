@@ -20,7 +20,10 @@ import {
   MetricCard,
   PanelCard,
 } from "@/app/cliente/painel/components/ui";
-import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
+import { normalizePipelineStageId } from "@/lib/pipeline";
+import { crmPipelineDistribution } from "@/lib/crm-pipeline-view";
+import { useTenantPipeline } from "../hooks/use-tenant-pipeline";
+import { TenantPipelineNotice } from "../components/tenant-pipeline-notice";
 import { agendaDateKey } from "@/lib/agenda-calendar";
 import { fetchInboxJson } from "@/lib/inbox-request";
 import { dailyReportHistoryHref } from "@/lib/client-daily-report";
@@ -185,6 +188,7 @@ function CommercialReports() {
   const { tenant, hasCapability, hasModule } = useClienteTenant();
   const params = useSearchParams();
   const tenantId = tenant?.tenantId;
+  const pipeline = useTenantPipeline(tenantId, tenant?.userId, hasModule("crm"));
   const workspaceName = tenant?.tenantName || tenant?.clientName || "Operação Cyprian";
   const range = commercialReportRange(params.get("rangeDays"));
 
@@ -280,16 +284,9 @@ function CommercialReports() {
   }, [leads, metrics?.operations?.teamPerformance]);
 
   const funnelData = useMemo(() => {
-    const stages = new Map<string, { id: string; name: string; oportunidades: number; valor: number }>();
-    for (const lead of leads || []) {
-      const stage = stageOf(lead);
-      const current = stages.get(stage) || { id: stage, name: getPipelineStageLabel(stage), oportunidades: 0, valor: 0 };
-      current.oportunidades += 1;
-      current.valor += num(lead.potentialValue);
-      stages.set(stage, current);
-    }
-    return Array.from(stages.values());
-  }, [leads]);
+    return crmPipelineDistribution((leads || []).map(lead => ({ stage: stageOf(lead), value: lead.potentialValue ?? null })), pipeline.stages)
+      .map(stage => ({ id: stage.id, name: stage.label, oportunidades: stage.count, valor: stage.value }));
+  }, [leads, pipeline.stages]);
 
   const campaignData = (metrics?.commercialAttribution?.byCampaign || []).slice(0, 8).map(campaign => ({
     key: campaign.key,
@@ -317,7 +314,8 @@ function CommercialReports() {
 
   function buildReportHtml() {
     const sectionSet = new Set(selectedSections);
-    const portfolioDetails = portfolioNote ? `<p class="section-note">${escapeHtml(portfolioNote)}</p>` : "";
+    const portfolioDetails = [portfolioNote, !pipeline.ready ? "A configuração do funil não foi confirmada; os nomes das etapas podem estar desatualizados." : null]
+      .filter(Boolean).map(note => `<p class="section-note">${escapeHtml(note!)}</p>`).join("");
     const sellerRows = sellerRanking
       .map((seller) => `<tr><td>${escapeHtml(seller.name)}</td><td>${count(seller.totalLeads)}</td><td>${count(seller.wonLeads)}</td><td>${reportPercent(seller.winRate)}</td><td>${responseTimeLabel(seller.avgFirstResponseMinutes, seller.responseSamples)}</td><td>${brl(seller.value)}</td></tr>`)
       .join("");
@@ -491,6 +489,7 @@ function CommercialReports() {
               <Link href={tenantId ? `/cliente/painel/crm?view=pipeline&tenantId=${encodeURIComponent(tenantId)}` : "/cliente/painel/crm?view=pipeline"} className={styles.actionLink}>Abrir funil</Link>
             </div>
             {portfolioNote ? <p role="status" className="mt-3 text-sm text-[var(--cliente-card-text-muted)]">{portfolioNote}</p> : null}
+            <TenantPipelineNotice loading={pipeline.loading} error={pipeline.error} onReload={pipeline.refresh} />
             {funnelData.length ? <ul className={styles.resultList}>
               {funnelData.map(stage => <li key={stage.id}>
                 <strong>{stage.name}</strong><span>{count(stage.oportunidades)} · {brl(stage.valor)}</span>

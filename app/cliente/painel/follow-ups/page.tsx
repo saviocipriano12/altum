@@ -34,6 +34,7 @@ import {
   toCrmDate,
 } from "@/app/cliente/painel/components/crm-workspace";
 import { getPipelineStageLabel } from "@/lib/pipeline";
+import { useTenantPipeline } from "../hooks/use-tenant-pipeline";
 import { commercialHref, commercialRecordId } from "@/lib/client-commercial-navigation";
 import { formatLocalCalendarTime } from "@/lib/local-calendar-time";
 import { FollowUpUpdateError, updateFollowUp, type EditableFollowUp } from "@/lib/follow-up-update";
@@ -101,7 +102,8 @@ export default function ClienteFollowUpsPage() {
 }
 
 function FollowUpsWorkspace() {
-  const { tenant, hasCapability } = useClienteTenant();
+  const { tenant, hasCapability, hasModule } = useClienteTenant();
+  const pipeline = useTenantPipeline(tenant?.tenantId, tenant?.userId, hasModule("crm"));
   const searchParams = useSearchParams();
   const canOperate = hasCapability("edit_leads");
   const focusLeadId = commercialRecordId(searchParams.get("leadId")) || "";
@@ -370,7 +372,7 @@ function FollowUpsWorkspace() {
                       />
                       {item.lead?.pipelineStage ? (
                         <StateBadge
-                          label={getPipelineStageLabel(item.lead.pipelineStage)}
+                          label={getPipelineStageLabel(item.lead.pipelineStage, pipeline.stages)}
                           tone="info"
                         />
                       ) : null}

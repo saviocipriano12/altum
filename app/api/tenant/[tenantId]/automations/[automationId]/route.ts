@@ -5,6 +5,8 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { normalizeAutomationDoc } from "@/lib/server/automations";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { saveAutomationConfiguration } from "@/lib/server/automation-configuration";
+import { InvalidPipelineStageError, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
 
 type Body = Record<string, unknown>;
 
@@ -20,7 +22,7 @@ async function getAutomationRef(tenantId: string, automationId: string) {
     throw new RouteAuthError(403, "forbidden_tenant", "Automacao fora do tenant informado.");
   }
 
-  return { ref, data };
+  return { ref, data, version: snap.updateTime! };
 }
 
 export async function PATCH(
@@ -34,7 +36,7 @@ export async function PATCH(
     await assertTenantModule(tenantId, "automation");
     assertTenantCapability(membership, "manage_automations");
 
-    const { ref, data } = await getAutomationRef(tenantId, automationId);
+    const { ref, data, version } = await getAutomationRef(tenantId, automationId);
     const body = (await req.json()) as Body;
     const normalized = normalizeAutomationDoc(
       automationId,
@@ -52,7 +54,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Automacao invalida. Defina nome e pelo menos uma acao." }, { status: 400 });
     }
 
-    await ref.set(
+    await saveAutomationConfiguration(ref,
       {
         tenantId,
         name: normalized.name,
@@ -66,11 +68,13 @@ export async function PATCH(
         updatedBy: user.uid,
         updatedByName: user.name,
       },
-      { merge: true }
+      version
     );
 
     return NextResponse.json({ ok: true, tenantId, automationId });
   } catch (error) {
+    if (error instanceof InvalidPipelineStageError) return NextResponse.json({ error: error.message, code: "invalid_pipeline_stage" }, { status: 400 });
+    if (error instanceof TenantPipelineConfigurationError) return NextResponse.json({ error: error.message, code: "pipeline_configuration_invalid" }, { status: 409 });
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

@@ -5,6 +5,8 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { listTenantAutomations, normalizeAutomationDoc } from "@/lib/server/automations";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
+import { saveAutomationConfiguration } from "@/lib/server/automation-configuration";
+import { InvalidPipelineStageError, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
 
 type Body = Record<string, unknown>;
 type AutomationExecutionItem = {
@@ -96,7 +98,7 @@ export async function POST(
       return NextResponse.json({ error: "Automacao invalida. Defina nome e pelo menos uma acao." }, { status: 400 });
     }
 
-    await docRef.set({
+    await saveAutomationConfiguration(docRef, {
       tenantId,
       name: normalized.name,
       description: normalized.description,
@@ -113,6 +115,8 @@ export async function POST(
 
     return NextResponse.json({ ok: true, tenantId, automationId: docRef.id });
   } catch (error) {
+    if (error instanceof InvalidPipelineStageError) return NextResponse.json({ error: error.message, code: "invalid_pipeline_stage" }, { status: 400 });
+    if (error instanceof TenantPipelineConfigurationError) return NextResponse.json({ error: error.message, code: "pipeline_configuration_invalid" }, { status: 409 });
     if (error instanceof RouteAuthError) {
       return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
     }

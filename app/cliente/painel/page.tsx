@@ -23,6 +23,9 @@ import {
   type BadgeTone,
 } from "@/app/cliente/painel/components/ui";
 import { getPipelineStageLabel, normalizePipelineStageId } from "@/lib/pipeline";
+import { crmPipelineDistribution, crmPipelineStageIsActive } from "@/lib/crm-pipeline-view";
+import { useTenantPipeline } from "./hooks/use-tenant-pipeline";
+import { TenantPipelineNotice } from "./components/tenant-pipeline-notice";
 import { commercialHref } from "@/lib/client-commercial-navigation";
 import { clientReadinessHref } from "@/lib/client-readiness-navigation";
 import { billingDashboardHref } from "@/lib/client-billing-redirect";
@@ -201,7 +204,6 @@ type ProactiveResponse = {
   items?: ProactiveRecommendationItem[];
 };
 
-const ACTIVE_STAGES = new Set(["captado", "contato", "qualificacao", "proposta", "fechamento"]);
 
 function num(value: unknown) {
   const parsed = Number(value || 0);
@@ -310,6 +312,7 @@ function CommercialOverview() {
   const tenantId = tenant?.tenantId;
   const showInbox = hasModule("inbox");
   const showCrm = hasModule("crm");
+  const pipeline = useTenantPipeline(tenantId, tenant?.userId, showCrm);
   const showMarketing = hasModule("marketing");
   const showAi = hasModule("ai");
   const canViewSuggestions = showAi && showCrm && canEditLeads;
@@ -441,9 +444,10 @@ function CommercialOverview() {
   const workspaceName = tenant?.tenantName || tenant?.clientName || "Operação comercial";
 
   const activeOpportunities = useMemo(
-    () => leads.filter(lead => ACTIVE_STAGES.has(normalizeStage(lead.pipelineStage || lead.stage))),
-    [leads]
+    () => pipeline.ready ? leads.filter(lead => crmPipelineStageIsActive(normalizeStage(lead.pipelineStage || lead.stage), pipeline.stages) === true) : [],
+    [leads, pipeline.ready, pipeline.stages]
   );
+  const outsideStageCount = pipeline.ready ? leads.filter(lead => crmPipelineStageIsActive(normalizeStage(lead.pipelineStage || lead.stage), pipeline.stages) === null).length : 0;
   const activeLeads = activeOpportunities.length;
   const { totalValue: openPipelineValue, knownValueCount, unknownValueCount } = useMemo(
     () => commercialValueCoverage(activeOpportunities.map(lead => ({ potentialValue: leadValue(lead) }))),
@@ -452,13 +456,12 @@ function CommercialOverview() {
 
   const staleOpportunities = useMemo(() => {
     const sevenDaysAgo = snapshotAt - 7 * 24 * 60 * 60 * 1000;
-    return leads
-      .filter((lead) => ACTIVE_STAGES.has(normalizeStage(lead.pipelineStage || lead.stage)))
+    return activeOpportunities
       .filter((lead) => {
         const lastActivity = lastLeadActivity(lead);
         return lastActivity && lastActivity.getTime() < sevenDaysAgo;
       });
-  }, [leads, snapshotAt]);
+  }, [activeOpportunities, snapshotAt]);
 
   const upcomingAppointments = useMemo(
     () =>
@@ -496,11 +499,10 @@ function CommercialOverview() {
 
   const topOpportunities = useMemo(
     () =>
-      leads
-        .filter((lead) => ACTIVE_STAGES.has(normalizeStage(lead.pipelineStage || lead.stage)))
+      activeOpportunities.slice()
         .sort((a, b) => num(leadValue(b)) - num(leadValue(a)) || num(b.score) - num(a.score))
         .slice(0, 6),
-    [leads]
+    [activeOpportunities]
   );
 
   const spend = num(traffic.spend);
@@ -539,28 +541,10 @@ function CommercialOverview() {
   const teamPerformance = operations.teamPerformance || [];
 
   const funnelStages = useMemo(() => {
-    const order = ["captado", "contato", "qualificacao", "proposta", "fechamento", "ganho"];
-    const map = new Map<string, { id: string; label: string; count: number; value: number }>();
-
-    for (const id of order) {
-      map.set(id, { id, label: getPipelineStageLabel(id), count: 0, value: 0 });
-    }
-    for (const lead of leads) {
-      const stageId = normalizeStage(lead.pipelineStage || lead.stage);
-      const entry = map.get(stageId) || {
-        id: stageId,
-        label: getPipelineStageLabel(stageId),
-        count: 0,
-        value: 0,
-      };
-      entry.count += 1;
-      entry.value += num(leadValue(lead));
-      map.set(stageId, entry);
-    }
-    const list = Array.from(map.values()).filter((item) => item.count > 0);
+    const list = crmPipelineDistribution(leads.map(lead => ({ stage: normalizeStage(lead.pipelineStage || lead.stage), value: leadValue(lead) ?? null })), pipeline.stages);
     const maxCount = Math.max(1, ...list.map((item) => item.count));
     return list.map((item) => ({ ...item, ratio: Math.round((item.count / maxCount) * 100) }));
-  }, [leads]);
+  }, [leads, pipeline.stages]);
 
   const priorityActions: HomePriority[] = (() => {
     const items: HomePriority[] = [];
@@ -704,8 +688,9 @@ function CommercialOverview() {
     return items.sort((left, right) => rank(left) - rank(right));
   })();
 
-  const opportunityCount = `${activeLeads} ${activeLeads === 1 ? "oportunidade ativa" : "oportunidades ativas"}`;
-  const pipelineValue = knownValueCount > 0 || activeLeads === 0 ? brl(openPipelineValue) : "Não informado";
+  const opportunityCount = pipeline.ready ? `${activeLeads} ${activeLeads === 1 ? "oportunidade ativa" : "oportunidades ativas"}` : "Funil ainda não confirmado";
+  const pipelineValue = !pipeline.ready ? "—" : knownValueCount > 0 || activeLeads === 0 ? brl(openPipelineValue) : "Não informado";
+  const outsideStageNote = outsideStageCount ? `${outsideStageCount} com etapa para revisar` : "";
   const metricsScope = canViewTeam && metricsSummary.scope !== "own" ? "team" : "own";
   const statItems: HomeMetric[] = metricsScope === "team"
     ? [
@@ -718,7 +703,7 @@ function CommercialOverview() {
         {
           label: "Em negociação",
           value: pipelineValue,
-          detail: [hasMoreLeads ? `${opportunityCount} na amostra` : opportunityCount, unknownValueCount > 0 ? `${unknownValueCount} sem valor` : ""].filter(Boolean).join(" · "),
+          detail: [hasMoreLeads ? `${opportunityCount} na amostra` : opportunityCount, unknownValueCount > 0 ? `${unknownValueCount} sem valor` : "", outsideStageNote].filter(Boolean).join(" · "),
           href: "/cliente/painel/crm?view=pipeline",
         },
         {
@@ -730,8 +715,8 @@ function CommercialOverview() {
     : [
         {
           label: "Minha carteira ativa",
-          value: String(activeLeads),
-          detail: hasMoreLeads ? `${pipelineValue} nos clientes carregados` : knownValueCount > 0 ? `${pipelineValue} em aberto` : `${staleOpportunities.length} sem avanço há uma semana`,
+          value: pipeline.ready ? String(activeLeads) : "—",
+          detail: !pipeline.ready ? "Aguardando a consulta do funil" : [hasMoreLeads ? `${pipelineValue} nos clientes carregados` : knownValueCount > 0 ? `${pipelineValue} em aberto` : `${staleOpportunities.length} sem avanço há uma semana`, outsideStageNote].filter(Boolean).join(" · "),
           href: "/cliente/painel/crm",
         },
         {
@@ -806,6 +791,7 @@ function CommercialOverview() {
 
   return (
     <div className={styles.home}>
+      {showCrm && pipeline.error ? <TenantPipelineNotice loading={pipeline.loading} error={pipeline.error} onReload={pipeline.refresh} /> : null}
       <HomeToday
         workspaceName={workspaceName}
         canViewTeam={canViewTeam}
@@ -908,7 +894,7 @@ function CommercialOverview() {
                               {leadName(lead)}
                             </p>
                             <p className="truncate text-[11.5px] text-[var(--cliente-text-soft)]">
-                              {getPipelineStageLabel(stage)} · atualizado há {relativeTime(lastLeadActivity(lead))}
+                              {getPipelineStageLabel(stage, pipeline.stages)} · atualizado há {relativeTime(lastLeadActivity(lead))}
                             </p>
                           </div>
                         </div>
@@ -1088,6 +1074,7 @@ function CommercialOverview() {
               </Link>
             </div>
 
+            <div className="px-4"><TenantPipelineNotice loading={pipeline.loading} error={pipeline.error} onReload={pipeline.refresh} /></div>
             {funnelStages.length ? (
               <div className="space-y-2.5 p-4">
                 {funnelStages.map((stage) => (
