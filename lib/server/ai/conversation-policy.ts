@@ -144,6 +144,16 @@ export function asksForOwnBudgetAndGoal(value: string) {
   return countConversationQuestions(value) === 1 && Boolean(goal && asksForOwnBudgetRecall(text.slice(0, goal.index) + "?"));
 }
 
+/** A recall can include the team or discussed plan without asking for a seller's price. */
+export function asksForOwnBudgetInContext(value: string) {
+  if (asksForOwnBudgetRecall(value) || asksForOwnBudgetAndGoal(value)) return true;
+  const text = normalize(value);
+  return countConversationQuestions(value) >= 1 && countConversationQuestions(value) <= 3 &&
+    /\borcamento\b/.test(text) && /\b(?:eu|nos|meu|nosso)\b/.test(text) &&
+    /\b(?:lembra|lembrar|falei|falamos|informei|informamos|passei|passamos|disse|dissemos)\b/.test(text) &&
+    !/\b(?:preco|custa|custar|mensalidade|quanto fica|valor do|valor da)\b/.test(text);
+}
+
 export function detectVerifiedCommercialFactRequest(value: string): VerifiedCommercialFactKind | null {
   const text = normalize(value).slice(0, 1200);
   if (!text || asksForOwnBudgetRecall(value) || asksForOwnBudgetAndGoal(value)) return null;

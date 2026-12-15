@@ -3,6 +3,7 @@ import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/li
 import { CLOSING_TEAM_HANDOFF_OFFER, findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
 import { handoffAcknowledgement } from "@/lib/shopify-conversation-catalog";
 import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { verifiedBudgetRecallWithoutAmounts } from "./buyer-budget-recall";
 import { CALLBACK_REVIEW_REPLY, CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, asksForOwnBudgetAndGoal, asksForOwnBudgetRecall, classifyConversationTurn, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
@@ -185,6 +186,7 @@ export function composeAiResponse(input: {
   liveCatalogPrice?: boolean;
   publishedPriceReply?: boolean;
   verifiedBuyerBudgetReply?: string | null;
+  observedBuyerBudget?: string | null;
   pricePolicySources?: readonly { content: string }[];
   closingProcessSources?: readonly { type?: string; content: string; schedulingRules?: string | null }[];
   buyerEmailPreviouslyShared?: boolean;
@@ -272,7 +274,7 @@ export function composeAiResponse(input: {
     && asksForUndocumentedQuoteInputs(text, input.pricePolicySources || [])) {
     text = UNCONFIRMED_QUOTE_REPLY;
     blockedReasons.push("undocumented_quote_inputs");
-  } else if (!input.verifiedPrice && text !== buyerBudgetReply && PRICE_AMOUNT.test(text)) {
+  } else if (!input.verifiedPrice && text !== buyerBudgetReply && PRICE_AMOUNT.test(verifiedBudgetRecallWithoutAmounts(inboundText, text, input.observedBuyerBudget))) {
     if (declaredBudget) {
       const amount = declaredBudget.replace(/ reais?$/, "").replace(/\s*k$/, " mil");
       text = `Entendi. Vou considerar o orçamento de R$ ${amount} que você informou.`;

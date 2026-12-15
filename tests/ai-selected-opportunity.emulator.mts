@@ -19,7 +19,8 @@ const tenantId = `qa_selected_agent_${Date.now()}_${randomUUID().slice(0, 6)}`, 
 const transport = globalThis.fetch;
 const prompts: Array<Array<{ role: string; content: string }>> = [];
 let beforeProviderResponse: (() => Promise<void>) | null = null;
-afterEach(() => { beforeProviderResponse = null; });
+let responseOverride: string | null = null;
+afterEach(() => { beforeProviderResponse = null; responseOverride = null; });
 globalThis.fetch = async (request, options) => {
   const url = new URL(request instanceof Request ? request.url : String(request));
   if (["localhost", "127.0.0.1"].includes(url.hostname)) return transport(request, options);
@@ -27,7 +28,7 @@ globalThis.fetch = async (request, options) => {
   prompts.push(JSON.parse(String(options?.body)).messages);
   await beforeProviderResponse?.();
   return Response.json({ choices: [{ message: { content: JSON.stringify({ decision: "respond", reason: "Organizar a negociação atual", confidence: 0.94,
-    responseText: "Vamos organizar a distribuição por vendedor e combinar os retornos da equipe. Como vocês distribuem as conversas hoje?",
+    responseText: responseOverride || "Vamos organizar a distribuição por vendedor e combinar os retornos da equipe. Como vocês distribuem as conversas hoje?",
     nextAction: "qualificar_contexto_minimo", memorySummary: "A negociação atual trata da distribuição de conversas da equipe.",
   }) } }], usage: { prompt_tokens: 100, completion_tokens: 40 } });
 };
@@ -82,6 +83,51 @@ test("the selected history excludes untagged messages from before the purchase s
   const history = await readConversationThroughSource({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, source: f.snapshot,
     chatBornAt: f.target.chatGeneration, conversationFence: f.fence });
   assert.deepEqual(history.map(row => row.id), [f.source.id]);
+});
+
+for (const validSource of [true, false]) test(`queued long recall ${validSource ? "uses a buyer statement outside the prompt window" : "rejects an earlier purchase as budget evidence"}`, async () => {
+  const f = await fixture(), beforeOld = await f.oldLead.get();
+  await f.source.update({ text: validSource ? "Somos cinco vendedores. Meu limite é R$ 735 por mês." : "Quero organizar as conversas." });
+  await f.old.update({ text: "Meu limite é R$ 735 por mês.", sender: "client" });
+  for (let index = 0; index < 26; index++) await adminDb.collection("messages").doc().set({ tenantId, chatId: f.chat.id, leadId: f.purchase.id,
+    sender: index % 2 ? "agent" : "client", type: "text", text: index % 2 ? "Podemos continuar por aqui." : "Ainda estou comparando.",
+    status: "sent", createdAt: FieldValue.serverTimestamp() });
+  const source = adminDb.collection("messages").doc();
+  await source.set({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, sender: "client", type: "text",
+    text: "Lembra quantos vendedores eu tenho, qual plano discutimos e qual orçamento eu falei?", createdAt: FieldValue.serverTimestamp() });
+  responseOverride = "Você tem 5 vendedores, discutimos o Plano Equipe e seu orçamento informado é de R$ 735 por mês.";
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: source.id, dedupeKey: source.id, debounceMs: 0 });
+  assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+  const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+  assert.equal(outgoing.size, 1);
+  if (validSource) { assert.match(outgoing.docs[0].get("text"), /735/); assert.match(outgoing.docs[0].get("text"), /5 vendedores/); }
+  else assert.doesNotMatch(outgoing.docs[0].get("text"), /735/);
+  assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
+});
+
+for (const [name, text, kind] of [
+  ["generic single-offer price", "Qual é o preço para os seis vendedores e o que consigo acompanhar?", "single"],
+  ["budget with a chosen named offer", "Consigo investir até R$ 700 por mês. Eu decido e quero começar na próxima semana. O Plano Equipe serve para nós.", "single"],
+  ["multiple offers need selection", "Qual é o preço para os seis vendedores?", "multiple"],
+  ["unknown named product cannot borrow the only offer", "Qual o preço do iPhone 14?", "unknown"],
+] as const) test(`the queued agent grounds catalog replies for ${name}`, async () => {
+  const f = await fixture(), doc = adminDb.collection("kb_docs").doc(`${f.chat.id}_plan`), other = adminDb.collection("kb_docs").doc(`${f.chat.id}_other`), beforeOld = await f.oldLead.get();
+  await doc.set({ tenantId, type: "catalog", productName: "Plano Equipe", productCategory: "servico", availability: "active", priceFrom: 490, priceTo: 490,
+    tags: ["preço", "plano", "equipe", "vendedores"], content: "Plano Equipe por R$ 490 mensais para seis vendedores. Centraliza atendimento, filas e histórico." });
+  if (kind === "multiple") await other.set({ tenantId, type: "catalog", productName: "Plano Completo", productCategory: "servico", availability: "active", priceFrom: 890, priceTo: 890,
+    tags: ["preço", "plano", "vendedores"], content: "Plano Completo para até doze vendedores, por R$ 890 mensais." });
+  await f.source.update({ text }); responseOverride = "O Plano Equipe custa R$ 490 por mês para seis vendedores e centraliza o atendimento. Posso encaminhar sua intenção à equipe para continuar a contratação?";
+  try {
+    const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+    assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+    const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+    assert.equal(outgoing.size, 1);
+    if (kind === "single") {
+      assert.match(outgoing.docs[0].get("text"), /490/); assert.match(outgoing.docs[0].get("text"), /encaminhar/);
+      assert.doesNotMatch(outgoing.docs[0].get("text"), /de qual produto|vou considerar o orçamento/i);
+    } else { assert.doesNotMatch(outgoing.docs[0].get("text"), /490|890/); assert.match(outgoing.docs[0].get("text"), /qual produto|qual serviço/i); }
+    assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
+  } finally { await doc.delete(); await other.delete(); }
 });
 
 test("the real queued agent answers the selected purchase and preserves the earlier purchase's memory", async () => {

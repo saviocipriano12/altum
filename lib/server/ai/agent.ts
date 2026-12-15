@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { qualificationEvidenceAllowsMemoryUpdate } from "@/lib/crm-qualification-policy";
-import { extractObservedBuyerBudget, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { extractObservedBuyerBudget, extractObservedCommercialFacts, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
+import { asksForOwnBudgetInContext } from "./conversation-policy";
+import { readObservedBuyerBudget } from "./buyer-budget-recall";
+import { findBuyerContextRecall } from "./buyer-context-recall";
+import { singleCatalogOfferId, referencesExplicitCatalogOffer, isGenericCatalogPriceRequest } from "@/lib/ai-catalog-conversation-context";
 import { commercialFieldDefinitions, currentCommercialField, type CommercialField } from "@/lib/crm-current-facts";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
@@ -209,6 +213,7 @@ type ChatStateDoc = {
 };
 
 export type KbDoc = {
+  singleCatalogOffer?: boolean;
   id: string;
   type: "faq" | "catalog" | "policy";
   content: string;
@@ -2161,6 +2166,10 @@ async function fetchKbDocs(
     })
     .filter((item) => item.content || item.retrievalContent);
 
+  const rawCatalogCount = snap.docs.filter(doc => String(doc.get("type") || "faq").toLowerCase() === "catalog").length;
+  const singleOffer = singleCatalogOfferId(baseDocs, snap.size < MAX_KB_DOCS && rawCatalogCount === 1);
+  const allowCatalog = turnPolicy?.allowCatalog === true || Boolean(detectVerifiedCommercialFactRequest(inboundText)) ||
+    Boolean(extractObservedBuyerBudget(inboundText) && referencesExplicitCatalogOffer(inboundText, baseDocs));
   const messageWords = normalizeWords(inboundText);
   const candidateDocs = baseDocs.filter(
     (doc) => doc.useInAi !== false && doc.availability !== "paused" && !(doc.type === "catalog" && doc.inventoryQuantity === 0 && !doc.backorderConfirmed)
@@ -2169,6 +2178,7 @@ async function fetchKbDocs(
   const scored = candidateDocs
     .map((doc) => ({
       ...doc,
+      singleCatalogOffer: doc.id === singleOffer,
       score: scoreKbDoc({
         inboundText,
         messageWords,
@@ -2180,7 +2190,7 @@ async function fetchKbDocs(
 
   const minimumScore = knowledgeScoreThreshold(retrievalMode);
   const matched = scored.filter(
-    (doc) => doc.score >= minimumScore && (doc.type !== "catalog" || turnPolicy?.allowCatalog === true)
+    (doc) => doc.score >= minimumScore && (doc.type !== "catalog" || allowCatalog)
   );
   if (!includeCatalogFallback) return matched.slice(0, 40);
   const fallbackCatalog = scored.filter(
@@ -4087,7 +4097,7 @@ export function hasVerifiedCommercialFactSource(
   );
 }
 
-type CommercialOfferReferenceSource = Pick<KbDoc, "productName" | "serviceKey" | "mediaTitle">;
+type CommercialOfferReferenceSource = Pick<KbDoc, "productName" | "serviceKey" | "mediaTitle" | "singleCatalogOffer">;
 
 export function hasSpecificCommercialOfferReference(input: {
   inboundText: string;
@@ -4096,6 +4106,7 @@ export function hasSpecificCommercialOfferReference(input: {
 }) {
   const inbound = normalizeComparable(sanitizeText(input.inboundText, 1200));
   if (!inbound) return false;
+  if (isGenericCatalogPriceRequest(input.inboundText) && input.kbDocs.some(doc => doc.singleCatalogOffer === true && Boolean(doc.productName || doc.serviceKey))) return true;
   const inboundWords = new Set(normalizeWords(inbound));
   const contextOffers = (input.contextOffers || [])
     .map((value) => sanitizeText(value, 180))
@@ -4835,7 +4846,7 @@ export function buildOperationalPlan(input: {
   };
 }
 
-export function extractBusinessFields(inboundText: string, tenantAi: TenantAiConfig,
+export function extractBusinessFields(inboundText: string, tenantAi: Pick<TenantAiConfig, "playbookOffers" | "mandatoryQuestions">,
   previousTurn?: Pick<ConversationMessage, "sender" | "text" | "deliveryStatus">) {
   const normalizedText = sanitizeText(inboundText, 1000);
   if (!normalizedText) return undefined;
@@ -4861,10 +4872,8 @@ export function extractBusinessFields(inboundText: string, tenantAi: TenantAiCon
     extracted.urgency = extracted.urgency || "curto_prazo";
   }
 
-  const cityMatch = normalizedText.match(/\b(?:em|de|moro em|cidade)\s+([A-Za-zÀ-ÿ\s]{3,40})/i);
-  if (cityMatch?.[1]) {
-    extracted.city = sanitizeText(cityMatch[1], 40);
-  }
+  const observedCity = extractObservedCommercialFacts(normalizedText).city;
+  if (observedCity) extracted.city = sanitizeText(observedCity, 40);
 
   if (textHasAny(normalizedText, ["eu que decido", "sou o dono", "sou a dona", "sou proprietario", "sou proprietaria"])) {
     extracted.decisionMaker = "lead e decisor principal";
@@ -5361,8 +5370,9 @@ export async function handleIncomingMessage(
     ? readExplicitAppointmentPreference(callbackTiming, inboundReceivedAt.getTime(), tenantSettings.timezone)
     : null;
   const customerCallbackAt = callbackTime && Date.parse(callbackTime.startAt) > Date.now() ? callbackTime.startAt : null;
-  const [conversation, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
-    fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId, conversationFence }),
+  const [conversationHistory, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
+    fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId, conversationFence,
+      historyLimit: asksForOwnBudgetInContext(inboundText) ? 80 : undefined }),
     fetchKbDocs(
       tenantId,
       inboundText,
@@ -5375,6 +5385,8 @@ export async function handleIncomingMessage(
     getTenantLearningHints(tenantId),
     loadTenantPipelineStages(tenantId),
   ]);
+  // Keep the ordinary prompt window bounded; the larger, equally scoped read is only evidence for a budget recall.
+  const conversation = asksForOwnBudgetInContext(inboundText) ? conversationHistory.slice(-24) : conversationHistory;
   const retrievedContext = conversationFence;
   if (retrievedContext && !await adminDb.runTransaction(
     tx => matchesConversationCommercialFence(tx, retrievedContext),
@@ -5425,10 +5437,12 @@ export async function handleIncomingMessage(
     learningHints,
   };
 
-  const budgetConversation = conversation.filter(turn => turn.sender !== "system" &&
+  const budgetConversation = conversationHistory.filter(turn => turn.sender !== "system" &&
     (!conversationFence || !turn.leadId || turn.leadId === conversationFence.leadId));
   const budgetTurnIndex = budgetConversation.findIndex(turn => turn.id === messageId);
   const previousBudgetTurn = turnPolicy.resetCommercialTopic || budgetTurnIndex <= 0 ? undefined : budgetConversation[budgetTurnIndex - 1];
+  const observedBuyerBudget = !turnPolicy.resetCommercialTopic && asksForOwnBudgetInContext(inboundText)
+    ? readObservedBuyerBudget(budgetConversation, messageId) : undefined;
   const heuristicExtractedFields = extractBusinessFields(inboundText, aiConfig, previousBudgetTurn) || null;
   let effectiveLeadMemory = turnPolicy.resetCommercialTopic ? null : leadMemory;
   const buyerBudget = heuristicExtractedFields?.budgetBand;
@@ -5592,7 +5606,8 @@ export async function handleIncomingMessage(
     (effectiveAssistantRole === "sales" || effectiveAssistantRole === "closer");
   const recordedBudgetReply = canUseCommercialReply && budgetTurnIndex >= 0 &&
     ["sdr", "sales", "closer", "consultant"].includes(effectiveAssistantRole)
-    ? findBuyerBudgetRecall(inboundText, budgetConversation, messageId) : null;
+    ? findBuyerBudgetRecall(inboundText, budgetConversation, messageId) || findBuyerContextRecall(inboundText, budgetConversation, messageId,
+      [...kbDocs.map(doc => doc.productName), effectiveLeadMemory?.recommendedOffer, runtimeState?.recommendedOffer]) : null;
   const meetingRequest = canConsiderMeeting && !liveCatalogTurn && (Boolean(appointmentChange) ||
     !shouldHandoff(inboundText) && requestsNewAppointment(inboundText, previousDeliveredReply));
   const canWriteAppointment = meetingRequest && Boolean(conversationFence) && tenantEntitlements.modules.crm &&
@@ -5930,6 +5945,7 @@ export async function handleIncomingMessage(
       liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
       publishedPriceReply: choice.reason === "published_named_price",
       verifiedBuyerBudgetReply: choice.reason === "buyer_budget_recalled" ? recordedBudgetReply?.text : null,
+      observedBuyerBudget,
       pricePolicySources: kbDocs,
       closingProcessSources: kbDocs,
       buyerEmailPreviouslyShared,
@@ -7132,6 +7148,7 @@ const handlerEffects: HandlerEffect[] = [];
     liveCatalogPrice: liveCatalogTurn?.verifiedPrice,
     publishedPriceReply: choice.reason === "published_named_price",
     verifiedBuyerBudgetReply: choice.reason === "buyer_budget_recalled" ? recordedBudgetReply?.text : null,
+    observedBuyerBudget,
     pricePolicySources: kbDocs,
     closingProcessSources: kbDocs,
     buyerEmailPreviouslyShared,

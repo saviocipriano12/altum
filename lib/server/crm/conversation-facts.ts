@@ -14,7 +14,7 @@ const numericAmount = String.raw`(?:\d{1,3}(?:\.\d{3})+|\d{1,7})(?:,\d{1,2})?`;
 const shortBudgetAmount = new RegExp(String.raw`^(?:(?:tenho|temos) )?(?:ate )?(r\$\s*${numericAmount}(?:\s*(?:mil(?: reais?)?|reais?))?|${numericAmount}\s*(?:mil(?: reais?)?|reais?|k)|${amountInWords})$`);
 const budgetQuestion = /^(?:qual(?: e)? (?:(?:o|a) )?(?:(?:seu|sua) )?(?:orcamento|faixa de (?:orcamento|investimento)|limite de investimento)|quanto (?:(?:voce|voces) )?(?:pode[m]?|pretende[m]?|consegue[m]?|pensa[m]?) (?:em )?investir)\b/;
 const buyerBudgetPatterns = [
-  new RegExp(String.raw`\b(?:meu|nosso)\s+(?:orcamento|teto(?: de (?:orcamento|investimento|gasto))?)\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
+  new RegExp(String.raw`\b(?:meu|nosso)\s+(?:orcamento|(?:teto|limite)(?: de (?:orcamento|investimento|gasto))?)\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
   new RegExp(String.raw`\b(?:posso|podemos|consigo|conseguimos)\s+(?:investir|pagar|gastar)\s*(?:ate\s*)?${budgetAmount}`, "g"),
   new RegExp(String.raw`\b(?:tenho|temos)\s+ate\s+r\$\s*(${budgetNumber})\b(?=\s+(?:para (?:investir|contratar|implantar)|e (?:quero|queremos) (?:comecar|contratar|implantar))\b)`, "g"),
   new RegExp(String.raw`\b(?:meu|nosso)\s+orcamento\s+era\s+(?:r\$\s*)?${budgetNumber}\s*[,;.]?\s*(?:mas\s+)?agora\s+(?:e|sao|fica em|ficou em)\s*(?:ate\s*)?${budgetAmount}`, "g"),
@@ -102,7 +102,7 @@ export function extractObservedCommercialFacts(value: string) {
   }
   capture("teamSize", /\b(?:equipe|time)\s+(?:de|com)\s+(\d{1,3}\s*(?:pessoas|vendedores|atendentes|funcion[áa]rios)?)/i);
   if (!facts.teamSize) {
-    const staffing = normalized.match(new RegExp(String.raw`\b(?:meus|nossos|tenho|temos)\s+(\d{1,3}|${under100})\s+(atendentes|vendedores|funcionarios)\b`));
+    const staffing = normalized.match(new RegExp(String.raw`\b(?:meus|nossos|tenho|temos|somos)\s+(\d{1,3}|${under100})\s+(atendentes|vendedores|funcionarios)\b`));
     const prefix = staffing?.index === undefined ? "" : normalized.slice(0, staffing.index);
     if (staffing && !/\b(?:nao|nunca)\s*$/.test(prefix)) {
       const amount = /^\d+$/.test(staffing[1]) ? Number(staffing[1]) :

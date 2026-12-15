@@ -33,7 +33,7 @@ function compareTime(left: Timestamp, right: Timestamp) {
 }
 
 function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot, chatBornAt: Timestamp | undefined, leadId?: string,
-  target?: NonNullable<Awaited<ReturnType<typeof readMatchingCommercialFenceTarget>>> | RelationshipConversationTarget) {
+  target?: NonNullable<Awaited<ReturnType<typeof readMatchingCommercialFenceTarget>>> | RelationshipConversationTarget, historyLimit = HISTORY_LIMIT) {
   const anchor = eventTime(source);
   const storedAt = source.createTime!;
   const candidates = rows.filter(row => {
@@ -59,7 +59,7 @@ function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot,
     if (!removed || !lastWasRemoved) turns.push(row);
     lastWasRemoved = removed;
     if (!removed) availableTurns += 1;
-    if (availableTurns === HISTORY_LIMIT - 1) return { turns, boundary: eventTime(row) };
+    if (availableTurns === historyLimit - 1) return { turns, boundary: eventTime(row) };
   }
   return { turns, boundary: null };
 }
@@ -67,9 +67,10 @@ function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot,
 /** Anchor to the client message being processed. A busy queue or a late history import
  * cannot substitute later customer turns for the conversation that preceded it. */
 export async function readConversationThroughSource(input: {
-  tenantId: string; chatId: string; source: DocumentSnapshot; chatBornAt?: Timestamp; leadId?: string; conversationFence?: ConversationCommercialFence; relationshipFence?: ConversationRelationshipFence;
+  tenantId: string; chatId: string; source: DocumentSnapshot; chatBornAt?: Timestamp; leadId?: string; conversationFence?: ConversationCommercialFence; relationshipFence?: ConversationRelationshipFence; historyLimit?: number;
 }): Promise<DocumentSnapshot[]> {
   const { tenantId, chatId, source, chatBornAt } = input;
+  const historyLimit = Number.isFinite(input.historyLimit) ? Math.max(HISTORY_LIMIT, Math.min(80, Math.floor(input.historyLimit!))) : HISTORY_LIMIT;
   const support = input.relationshipFence;
   const leadId = support ? support.referenceLeadId || undefined : input.leadId;
   if (support && input.conversationFence || support && (support.tenantId !== tenantId || support.chatId !== chatId || support.messageId !== source.id || !source.updateTime?.isEqual(support.messageVersion))) return [];
@@ -95,7 +96,7 @@ export async function readConversationThroughSource(input: {
     for (let page = 0; page < MAX_PAGES; page++) {
       const snapshot = await (cursor ? query.startAfter(cursor) : query).limit(PAGE_SIZE).get();
       rows.push(...snapshot.docs);
-      const selected = precedingTurns(rows, source, chatBornAt, leadId, target || undefined);
+      const selected = precedingTurns(rows, source, chatBornAt, leadId, target || undefined, historyLimit);
       turns = selected.turns;
       cursor = snapshot.docs.at(-1);
       if (!cursor || snapshot.size < PAGE_SIZE ||
@@ -106,7 +107,7 @@ export async function readConversationThroughSource(input: {
     // boundary and scope even on the bounded compatibility query.
     if ((error as { code?: unknown })?.code !== 9) throw error;
     const legacy = await scoped.limit(PAGE_SIZE * MAX_PAGES).get();
-    turns = precedingTurns(legacy.docs, source, chatBornAt, leadId, target || undefined).turns;
+    turns = precedingTurns(legacy.docs, source, chatBornAt, leadId, target || undefined, historyLimit).turns;
   }
   return [...turns.reverse(), source];
 }

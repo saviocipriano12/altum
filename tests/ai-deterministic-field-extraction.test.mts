@@ -3,6 +3,15 @@ import test from "node:test";
 import { deriveDeterministicConversationFields } from "../lib/server/ai/deterministic-field-extraction.ts";
 import { extractBusinessFields, mergeExtractedFieldsForCrm } from "../lib/server/ai/agent.ts";
 
+test("agent records an explicitly stated city without treating return timing or channel names as locations", () => {
+  const config = { playbookOffers: [], mandatoryQuestions: [] } as Parameters<typeof extractBusinessFields>[1];
+  for (const text of ["Voltei depois de dois dias.", "Uso Chrome no Android.", "Somos cinco vendedores em aparelhos separados.", "Quero falar de orçamento.", "Moro em Belo Horizonte?"]) {
+    assert.equal(extractBusinessFields(text, config)?.city, undefined, text);
+  }
+  assert.equal(extractBusinessFields("Moro em Belo Horizonte.", config)?.city, "Belo Horizonte");
+  assert.equal(extractBusinessFields("Nossa empresa fica em São Paulo.", config)?.city, "São Paulo");
+});
+
 test("agent heuristic rejects unrelated numbers and a buyer correction beats stale model budget", () => {
   const config = { playbookOffers: [], mandatoryQuestions: ["orçamento"] } as Parameters<typeof extractBusinessFields>[1];
   for (const text of ["Meu telefone é 31999998888", "Tenho 250 funcionários", "Vocês cobram R$ 4.200?", "Posso pagar 4x", "Posso pagar 50% na entrada"]) {
