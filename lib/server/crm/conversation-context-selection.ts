@@ -47,7 +47,8 @@ export async function readConversationSelection(actor: Actor) {
     const { chat, lead } = await authority(tx, actor, false);
     return { revision: version(chat.updateTime), lead: { id: lead.id, ...commercialRecordIdentity(lead.data()!) },
       selection: chat.data()!.commercialContext || null,
-      answeringAgentContext: chat.data()!.commercialContext ? "requires_isolated_memory" : "legacy_policy",
+      answeringAgentContext: chat.data()!.commercialContext?.mode === "opportunity" ? "selection_scoped"
+        : chat.data()!.commercialContext ? "relationship_without_commercial_agent" : "legacy_policy",
       historyBoundary: chat.data()!.commercialContext ? "new_messages_only" : "legacy_history" };
   }, { readOnly: true });
 }

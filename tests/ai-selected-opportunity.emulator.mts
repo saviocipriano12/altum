@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import { after, afterEach, before, test } from "node:test";
+import { randomUUID } from "node:crypto";
+import { FieldValue } from "firebase-admin/firestore";
+
+Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", GCLOUD_PROJECT: "demo-altum-qa-lab",
+  FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
+  FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "",
+  OPENAI_API_KEY: "synthetic-local-provider", ALTUM_CRM_SEMANTIC_ENABLED: "0" });
+const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
+const { selectConversationContext, readConversationSelection } = await import("../lib/server/crm/conversation-context-selection.ts");
+const { getUnambiguousConversationLead } = await import("../lib/server/crm/conversation-commercial-context.ts");
+const { readConversationThroughSource } = await import("../lib/server/ai/conversation-history.ts");
+const { enqueueIncomingMessageJob, processAiJobNow } = await import("../lib/server/ai/queue.ts");
+const { getConversationRuntimeDocId, getSelectedConversationRuntimeDocId, getLeadMemoryDocId } = await import("../lib/server/ai/runtime-state.ts");
+const { queueTenantChatText, queueTenantChatVoice, queueTenantChatTemplate, processChatOutboundJobs } = await import("../lib/server/chat-outbound.ts");
+const { getChatStateDocId } = await import("../lib/server/chat-state-identity.ts");
+const tenantId = `qa_selected_agent_${Date.now()}_${randomUUID().slice(0, 6)}`, userId = `${tenantId}_owner`;
+const transport = globalThis.fetch;
+const prompts: Array<Array<{ role: string; content: string }>> = [];
+let beforeProviderResponse: (() => Promise<void>) | null = null;
+afterEach(() => { beforeProviderResponse = null; });
+globalThis.fetch = async (request, options) => {
+  const url = new URL(request instanceof Request ? request.url : String(request));
+  if (["localhost", "127.0.0.1"].includes(url.hostname)) return transport(request, options);
+  assert.equal(url.href, "https://api.openai.com/v1/chat/completions", "Only a simulated conversation provider is allowed");
+  prompts.push(JSON.parse(String(options?.body)).messages);
+  await beforeProviderResponse?.();
+  return Response.json({ choices: [{ message: { content: JSON.stringify({ decision: "respond", reason: "Organizar a negociação atual", confidence: 0.94,
+    responseText: "Vamos organizar a distribuição por vendedor e combinar os retornos da equipe. Como vocês distribuem as conversas hoje?",
+    nextAction: "qualificar_contexto_minimo", memorySummary: "A negociação atual trata da distribuição de conversas da equipe.",
+  }) } }], usage: { prompt_tokens: 100, completion_tokens: 40 } });
+};
+before(async () => {
+  await adminDb.collection("users").doc(userId).set({ tenantId, name: "Gestor fictício", role: "client_owner", status: "active" });
+  await adminDb.collection("tenant_users").doc(`${tenantId}_${userId}`).set({ tenantId, userId, name: "Gestor fictício", role: "client_owner", status: "active" });
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active", billingStatus: "active" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, inbox: true, ai: true } });
+  await adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, timezone: "America/Sao_Paulo", ai: {
+    enabled: true, provider: "openai", preferredProviders: ["openai"], assistantRole: "sdr", agentName: "Lia",
+    businessSummary: "Empresa fictícia que organiza o atendimento e as filas de equipes comerciais.",
+    objective: "Ajudar a organizar o atendimento comercial.", autonomyMode: "hybrid", voiceReplyEnabled: false,
+  } });
+});
+after(async () => {
+  globalThis.fetch = transport;
+  for (const collection of ["users", "tenant_users", "tenants", "tenant_entitlements", "tenant_settings", "contacts", "leads", "chats", "messages", "chat_state",
+    "ai_lead_memory", "ai_conversation_state", "jobs", "ai_conversation_turns", "ai_conversation_turns_v2", "ai_logs", "chat_outbound_jobs", "chat_outbound_locks",
+    "crm_observation_jobs", "crm_conversation_observations", "lead_tasks", "ai_usage_ledger", "ai_usage_monthly", "ai_learning_events", "ai_tenant_learning_daily",
+    "ai_learning_signals", "ai_tenant_learning_signal_daily", "commercial_agent_actions", "metrics", "operational_alerts"])
+    for (const doc of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
+  await adminDb.terminate();
+});
+let sequence = 0;
+async function fixture() {
+  const prefix = `${tenantId}_${++sequence}`, oldLead = adminDb.collection("leads").doc(`${prefix}_old`), purchase = adminDb.collection("leads").doc(`${prefix}_new`);
+  const contact = adminDb.collection("contacts").doc(`${prefix}_person`), chat = adminDb.collection("chats").doc(`${prefix}_chat`);
+  await contact.set({ tenantId, leadIds: [oldLead.id, purchase.id] });
+  await oldLead.set({ tenantId, contactId: contact.id, nome: "Cliente fictício", ownerId: userId, pipelineStage: "ganho", customFields: { orcamento: "MARCADOR_ORCAMENTO_COMPRA_ANTIGA" } });
+  await purchase.set({ tenantId, contactId: contact.id, nome: "Cliente fictício", ownerId: userId, pipelineStage: "captado", recordKind: "opportunity",
+    opportunityTitle: "Organização do atendimento", customFields: { orcamento: "Até R$ 2500 por mês" } });
+  await chat.set({ tenantId, leadId: oldLead.id, channel: "site_chat", contactName: "Cliente fictício", status: "open", assignedTo: userId });
+  const legacyRuntime = adminDb.collection("ai_conversation_state").doc(getConversationRuntimeDocId(tenantId, chat.id));
+  await legacyRuntime.set({ tenantId, chatId: chat.id, leadId: oldLead.id, summary: "MARCADOR_MEMORIA_COMPRA_ANTIGA", lastOutboundText: "MARCADOR_RESPOSTA_COMPRA_ANTIGA" });
+  await adminDb.collection("ai_lead_memory").doc(getLeadMemoryDocId(tenantId, oldLead.id)).set({ tenantId, leadId: oldLead.id, summary: "MARCADOR_RESUMO_COMPRA_ANTIGA" });
+  const old = adminDb.collection("messages").doc();
+  await old.set({ tenantId, chatId: chat.id, sender: "agent", type: "text", text: "MARCADOR_HISTORICO_COMPRA_ANTIGA", status: "sent", createdAt: FieldValue.serverTimestamp() });
+  const actor = { tenantId, chatId: chat.id, userId, userName: "Gestor fictício" };
+  const select = async () => selectConversationContext(actor, { revision: (await readConversationSelection(actor)).revision, requestId: randomUUID(), mode: "opportunity", leadId: purchase.id });
+  await select();
+  const source = adminDb.collection("messages").doc();
+  await source.set({ tenantId, chatId: chat.id, leadId: purchase.id, sender: "client", type: "text",
+    text: "Quero organizar a distribuição das conversas da minha equipe entre os vendedores.", createdAt: FieldValue.serverTimestamp() });
+  const snapshot = await source.get(), target = await getUnambiguousConversationLead({ tenantId, chatId: chat.id }); assert.ok(target.ok);
+  const fence = { tenantId, chatId: chat.id, leadId: purchase.id, leadGeneration: target.generation, chatGeneration: target.chatGeneration,
+    contactId: target.contactId, contactGeneration: target.contactGeneration, selectionId: target.selectionId, messageId: source.id, messageVersion: snapshot.updateTime! };
+  return { oldLead, purchase, contact, chat, old, source, snapshot, target, fence, select, legacyRuntime, actor };
+}
+
+test("the selected history excludes untagged messages from before the purchase selection", async () => {
+  const f = await fixture();
+  const history = await readConversationThroughSource({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, source: f.snapshot,
+    chatBornAt: f.target.chatGeneration, conversationFence: f.fence });
+  assert.deepEqual(history.map(row => row.id), [f.source.id]);
+});
+
+test("the real queued agent answers the selected purchase and preserves the earlier purchase's memory", async () => {
+  const f = await fixture(), count = prompts.length, before = await f.legacyRuntime.get();
+  const { jobId } = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  const result = await processAiJobNow(jobId); assert.equal(result?.ok, true);
+  assert.equal(prompts.length, count + 1);
+  const prompt = JSON.stringify(prompts.at(-1));
+  assert.doesNotMatch(prompt, /MARCADOR_\w+_COMPRA_ANTIGA/);
+  assert.match(prompt, /2500/);
+  const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+  assert.equal(outgoing.size, 1); assert.equal(outgoing.docs[0].get("status"), "sent");
+  assert.equal(outgoing.docs[0].get("leadId"), f.purchase.id);
+  assert.equal(outgoing.docs[0].get("commercialSelectionId"), f.target.selectionId);
+  const state = await adminDb.collection("ai_conversation_state").doc(getSelectedConversationRuntimeDocId(tenantId, f.chat.id, f.target.selectionId!)).get();
+  assert.equal(state.get("selectionId"), f.target.selectionId); assert.equal(state.get("leadId"), f.purchase.id);
+  assert.ok((await f.legacyRuntime.get()).updateTime!.isEqual(before.updateTime!));
+});
+
+test("a response queued for one selection cannot be delivered after the seller changes that selection", async () => {
+  const f = await fixture();
+  const queued = await queueTenantChatText({ tenantId, chatId: f.chat.id, origin: "ai", aiSourceMessageId: f.source.id,
+    conversationFence: f.fence, text: "Resposta da negociação selecionada", actor: { id: "altum_ai", name: "Lia" }, clientRequestId: randomUUID() });
+  await f.select();
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+  const job = await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get();
+  assert.equal(job.get("providerAttemptStartedAt"), undefined);
+});
+
+test("switching the purchase while the model is responding cannot send or save the old answer", async () => {
+  const f = await fixture(), count = prompts.length;
+  beforeProviderResponse = async () => { await f.select(); };
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  await processAiJobNow(queued.jobId);
+  assert.equal(prompts.length, count + 1);
+  const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+  assert.equal(outgoing.size, 0);
+  const state = await adminDb.collection("ai_conversation_state").doc(getSelectedConversationRuntimeDocId(tenantId, f.chat.id, f.target.selectionId!)).get();
+  assert.equal(state.exists, false);
+});
+
+test("editing the customer source revokes a queued answer without attempting delivery", async () => {
+  const f = await fixture();
+  const queued = await queueTenantChatText({ tenantId, chatId: f.chat.id, origin: "ai", aiSourceMessageId: f.source.id,
+    conversationFence: f.fence, text: "Resposta antes da edição", actor: { id: "altum_ai", name: "Lia" }, clientRequestId: randomUUID() });
+  await f.source.update({ text: "Na verdade quero falar com a equipe sobre outro assunto." });
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).get("providerAttemptStartedAt"), undefined);
+});
+
+test("selecting a purchase preserves a human pause and makes no model call", async () => {
+  const f = await fixture(), count = prompts.length;
+  const state = adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, f.chat.id));
+  await state.set({ tenantId, chatId: f.chat.id, aiEnabled: false, humanOwnerUserId: userId, pauseReason: "human_takeover" });
+  const before = await state.get();
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  await processAiJobNow(queued.jobId);
+  assert.equal(prompts.length, count);
+  const after = await state.get();
+  for (const field of ["aiEnabled", "humanOwnerUserId", "pauseReason", "pausedUntil"]) assert.deepEqual(after.get(field), before.get(field));
+});
+
+test("a selected purchase requires the original fence, and retrying its accepted response cannot duplicate it", async () => {
+  const f = await fixture(), clientRequestId = randomUUID();
+  const input = { tenantId, chatId: f.chat.id, origin: "ai" as const, aiSourceMessageId: f.source.id,
+    text: "Resposta única da negociação", actor: { id: "altum_ai", name: "Lia" }, clientRequestId };
+  await assert.rejects(queueTenantChatText(input), /negociacao ou a mensagem de origem mudou/);
+  const queued = await queueTenantChatText({ ...input, conversationFence: f.fence });
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "sent");
+  await f.select();
+  const replay = await queueTenantChatText({ ...input, conversationFence: f.fence });
+  assert.equal(replay.replayed, true); assert.equal(replay.messageId, queued.messageId);
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "skipped");
+  assert.equal((await adminDb.collection("messages").doc(queued.messageId).get()).get("status"), "sent");
+});
+
+test("selected history retains a confirmed question and a simulated 49-hour return without borrowing an earlier purchase", async () => {
+  const f = await fixture();
+  const question = adminDb.collection("messages").doc();
+  await question.set({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, sender: "agent", type: "text", status: "sent",
+    deliveryStatus: "sent", text: "MARCADOR_PERGUNTA_ATUAL: organizar por vendedor ou assunto?", createdAt: FieldValue.serverTimestamp() });
+  const returned = adminDb.collection("messages").doc();
+  const questionAt = (await question.get()).get("createdAt").toMillis();
+  // Event timestamps simulate the delay; the real storage order and the actual
+  // selection event remain intact. No global clock or queue lease is changed.
+  await returned.set({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, sender: "client", type: "text",
+    text: "Voltei, quero organizar a distribuição entre os vendedores.", createdAt: new Date(questionAt + 49 * 3_600_000) });
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: returned.id, dedupeKey: returned.id, debounceMs: 0 });
+  assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+  const prompt = JSON.stringify(prompts.at(-1));
+  assert.ok(prompt.includes("MARCADOR_PERGUNTA_ATUAL"));
+  assert.ok(prompt.includes("2 dias"));
+  assert.ok(!prompt.includes("MARCADOR_HISTORICO_COMPRA_ANTIGA"));
+});
+
+test("an edited customer turn during generation cannot authorize the original answer", async () => {
+  const f = await fixture(), count = prompts.length;
+  beforeProviderResponse = async () => { await f.source.update({ text: "Corrigi a solicitação: agora preciso de suporte." }); };
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  await processAiJobNow(queued.jobId);
+  assert.equal(prompts.length, count + 1);
+  assert.equal((await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get()).size, 0);
+  const job = await adminDb.collection("jobs").doc(queued.jobId).get();
+  assert.equal(job.get("status"), "reconciliation_required"); assert.equal(job.get("lastReasonCode"), "outbound_context_changed");
+  await processAiJobNow(queued.jobId);
+  assert.equal(prompts.length, count + 1);
+});
+
+test("a legacy response queued before a purchase is selected cannot borrow the new selection", async () => {
+  const f = await fixture(), legacy = adminDb.collection("chats").doc();
+  await legacy.set({ tenantId, channel: "site_chat", leadId: f.oldLead.id, assignedTo: userId });
+  const source = adminDb.collection("messages").doc();
+  await source.set({ tenantId, chatId: legacy.id, sender: "client", text: "Solicitação anterior", createdAt: FieldValue.serverTimestamp() });
+  const queued = await queueTenantChatText({ tenantId, chatId: legacy.id, origin: "ai", aiSourceMessageId: source.id,
+    text: "Resposta anterior à seleção", actor: { id: "altum_ai", name: "Lia" }, clientRequestId: randomUUID() });
+  const actor = { ...f.actor, chatId: legacy.id };
+  await selectConversationContext(actor, { revision: (await readConversationSelection(actor)).revision,
+    requestId: randomUUID(), mode: "opportunity", leadId: f.purchase.id });
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+});
+
+test("recreating a conversation cannot inherit a queued answer or its source", async () => {
+  const f = await fixture();
+  const queued = await queueTenantChatText({ tenantId, chatId: f.chat.id, origin: "ai", aiSourceMessageId: f.source.id,
+    conversationFence: f.fence, text: "Resposta da conversa original", actor: { id: "altum_ai", name: "Lia" }, clientRequestId: randomUUID() });
+  const old = (await f.chat.get()).data()!;
+  await f.chat.delete(); await f.chat.set(old);
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).get("providerAttemptStartedAt"), undefined);
+});
+
+test("changing a legacy conversation's linked lead revokes a queued answer even without an explicit selection", async () => {
+  const f = await fixture(), chat = adminDb.collection("chats").doc();
+  await chat.set({ tenantId, channel: "site_chat", leadId: f.oldLead.id });
+  const source = adminDb.collection("messages").doc();
+  await source.set({ tenantId, chatId: chat.id, sender: "client", text: "Solicitação da compra anterior", createdAt: FieldValue.serverTimestamp() });
+  const queued = await queueTenantChatText({ tenantId, chatId: chat.id, origin: "ai", aiSourceMessageId: source.id,
+    text: "Resposta anterior", actor: { id: "altum_ai", name: "Lia" }, clientRequestId: randomUUID() });
+  await chat.update({ leadId: f.purchase.id });
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).get("providerAttemptStartedAt"), undefined);
+});
+
+test("a modified frozen context cannot replace the original source authority", async () => {
+  const f = await fixture();
+  const queued = await queueTenantChatText({ tenantId, chatId: f.chat.id, origin: "ai", aiSourceMessageId: f.source.id,
+    conversationFence: f.fence, text: "Resposta com origem preservada", actor: { id: "altum_ai", name: "Lia" }, clientRequestId: randomUUID() });
+  await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).update({ "aiConversationContext.sourceMessageId": "another-source" });
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+});
+
+for (const kind of ["voice", "template"] as const) test(`a selected ${kind} response is revoked before preparation or sending when the selection changes`, async () => {
+  const f = await fixture();
+  await f.chat.update({ channel: "whatsapp" });
+  const base = { tenantId, chatId: f.chat.id, aiSourceMessageId: f.source.id, conversationFence: f.fence,
+    actor: { id: "altum_ai", name: "Lia" }, clientRequestId: randomUUID() };
+  const queued = kind === "voice" ? await queueTenantChatVoice({ ...base, text: "Resposta em áudio da negociação", voice: "marin" })
+    : await queueTenantChatTemplate({ ...base, origin: "ai", templateName: "retorno_negociacao", languageCode: "pt_BR", bodyParams: [] });
+  await f.select();
+  assert.equal((await processChatOutboundJobs({ jobId: queued.jobId, limit: 1 })).results[0]?.status, "dead_letter");
+  assert.equal((await adminDb.collection("chat_outbound_jobs").doc(queued.jobId).get()).get("providerAttemptStartedAt"), undefined);
+});
+
+test("a human request in a selected purchase creates one handoff without changing the earlier purchase", async () => {
+  const f = await fixture(), before = await f.oldLead.get();
+  await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.handoffNotifyEnabled": false });
+  await f.source.update({ text: "Quero falar com uma pessoa da equipe, por favor." });
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+  const tasks = await adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", f.purchase.id).where("type", "==", "handoff").get();
+  assert.equal(tasks.size, 1);
+  const state = await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, f.chat.id)).get();
+  assert.equal(state.get("aiEnabled"), false);
+  const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+  assert.equal(outgoing.size, 1); assert.equal(outgoing.docs[0].get("status"), "sent");
+  assert.equal(outgoing.docs[0].get("leadId"), f.purchase.id);
+  assert.ok((await f.oldLead.get()).updateTime!.isEqual(before.updateTime!));
+  await processAiJobNow(queued.jobId);
+  assert.equal((await adminDb.collection("lead_tasks").where("tenantId", "==", tenantId).where("leadId", "==", f.purchase.id).where("type", "==", "handoff").get()).size, 1);
+});

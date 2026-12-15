@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": ["./ai-selected-opportunity.emulator.mts", "./crm-conversation-selection.emulator.mts", "../lib/server/ai/agent.ts", "../lib/server/chat-outbound.ts"],
+  "exclude": ["../node_modules", "../.next", "../.qa-artifacts", "../_benchmark"]
+}

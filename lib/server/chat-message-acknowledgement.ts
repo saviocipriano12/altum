@@ -1,4 +1,5 @@
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
+import { assertAiOutboundConversationContext } from "./ai/outbound-conversation-context";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { externalWhatsAppMessageId } from "@/lib/server/messaging/whatsapp-external-identity";
 import { tenantTrashSnapshotId } from "@/lib/server/tenant-trash-identity";
@@ -71,6 +72,11 @@ export async function persistChatMessageAcknowledgement(
     if (data.sender === "agent" && data.channel === "site_chat" && data.aiGenerated === true &&
         data.automationGenerated !== true && !["sent", "delivered", "read"].includes(String(existing.deliveryStatus || existing.status))) {
       await assertCompanyAiResponseAllowed(String(data.tenantId), transaction);
+      if (existing.outboundJobId) {
+        const job = await transaction.get(adminDb.collection("chat_outbound_jobs").doc(String(existing.outboundJobId)));
+        if (!job.exists || job.get("messageId") !== ref.id || job.get("tenantId") !== data.tenantId || job.get("chatId") !== data.chatId) throw new Error("Falha de integridade: resposta sem envio correspondente.");
+        await assertAiOutboundConversationContext(job.data()!, transaction);
+      }
     }
     const patch = { ...data };
     // The native echo can reach us before the send API returns its receipt.

@@ -3,6 +3,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { aiCommercialSelectionId } from "@/lib/ai-commercial-selection";
 import { randomUUID } from "node:crypto";
 import { AI_EXECUTION_LEASE_MS, AiExecutionAuthorityError, withAiExecutionAuthority, withoutAiExecutionAuthority } from "./execution-authority";
+import { AiOutboundContextChanged } from "./outbound-conversation-context";
 import { HandlerContinuationReviewError, resumeConfirmedHandoffEffects, processPendingHandoffFinalizations } from "./handler-continuation";
 import { handleIncomingMessage } from "@/lib/server/ai/agent";
 import {
@@ -910,10 +911,12 @@ async function processOneClaimedJob(job: ClaimedJob) {
       skipped: result.decision === "skip",
     };
   } catch (error) {
-    if (error instanceof AiExecutionAuthorityError || error instanceof HandlerContinuationReviewError) {
+    if (error instanceof AiExecutionAuthorityError || error instanceof HandlerContinuationReviewError || error instanceof AiOutboundContextChanged) {
+      const reason = error instanceof HandlerContinuationReviewError ? "handler_continuation_review"
+        : error instanceof AiOutboundContextChanged ? "outbound_context_changed" : "execution_authority_revoked";
       await commitJobFinalization(job, { status: "reconciliation_required", lockedAt: null,
-        lastReasonCode: error instanceof HandlerContinuationReviewError ? "handler_continuation_review" : "execution_authority_revoked", updatedAt: FieldValue.serverTimestamp() },
-        chatStateProcessingPatch({ ...job, jobId: job.id, jobStatus: "reconciliation_required", decisionReason: error instanceof HandlerContinuationReviewError ? "handler_continuation_review" : "execution_authority_revoked" }));
+        lastReasonCode: reason, updatedAt: FieldValue.serverTimestamp() },
+        chatStateProcessingPatch({ ...job, jobId: job.id, jobStatus: "reconciliation_required", decisionReason: reason }));
       return { ok: false, retried: false, deadLetter: false, skipped: true };
     }
     const failed = await finalizeFailedJob(job, error);

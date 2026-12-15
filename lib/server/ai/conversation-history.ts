@@ -1,6 +1,7 @@
 import { Timestamp, type DocumentSnapshot, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { conversationDeliveryStatus, isConversationReplyTurn } from "./conversation-context";
+import { messageInCommercialTarget, readMatchingCommercialFenceTarget, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 
 const HISTORY_LIMIT = 24;
 const PAGE_SIZE = 75;
@@ -30,11 +31,12 @@ function compareTime(left: Timestamp, right: Timestamp) {
   return left.seconds - right.seconds || left.nanoseconds - right.nanoseconds;
 }
 
-function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot, chatBornAt: Timestamp | undefined, leadId?: string) {
+function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot, chatBornAt: Timestamp | undefined, leadId?: string,
+  target?: NonNullable<Awaited<ReturnType<typeof readMatchingCommercialFenceTarget>>>) {
   const anchor = eventTime(source);
   const storedAt = source.createTime!;
   const candidates = rows.filter(row => {
-    if (row.id === source.id || (chatBornAt && compareTime(row.createTime, chatBornAt) < 0) ||
+    if (row.id === source.id || (target?.selectionId && !messageInCommercialTarget(row, target)) || (chatBornAt && compareTime(row.createTime, chatBornAt) < 0) ||
         ["internal_note", "activity", "system"].includes(String(row.get("type") || "").toLowerCase())) return false;
     const timestamp = compareTime(eventTime(row), anchor);
     const storage = compareTime(row.createTime, storedAt);
@@ -64,17 +66,23 @@ function precedingTurns(rows: QueryDocumentSnapshot[], source: DocumentSnapshot,
 /** Anchor to the client message being processed. A busy queue or a late history import
  * cannot substitute later customer turns for the conversation that preceded it. */
 export async function readConversationThroughSource(input: {
-  tenantId: string; chatId: string; source: DocumentSnapshot; chatBornAt?: Timestamp; leadId?: string;
+  tenantId: string; chatId: string; source: DocumentSnapshot; chatBornAt?: Timestamp; leadId?: string; conversationFence?: ConversationCommercialFence;
 }): Promise<DocumentSnapshot[]> {
   const { tenantId, chatId, source, chatBornAt, leadId } = input;
   if (!source.exists || source.get("tenantId") !== tenantId || source.get("chatId") !== chatId ||
       conversationMessageRemoved(source.data()!) || conversationMessageSender(source.get("sender")) !== "client" ||
       source.get("leadId") && source.get("leadId") !== leadId) return [];
+  const fence = input.conversationFence;
+  if (fence && (fence.tenantId !== tenantId || fence.chatId !== chatId || fence.leadId !== leadId ||
+      fence.messageId !== source.id || !source.updateTime?.isEqual(fence.messageVersion))) return [];
+  const target = fence ? await adminDb.runTransaction(tx => readMatchingCommercialFenceTarget(tx, fence), { readOnly: true }) : undefined;
+  if (fence && (!target || !messageInCommercialTarget(source, target))) return [];
 
   const scoped = adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", chatId);
   const createdAt = source.get("createdAt");
   const ordered = scoped.orderBy("createdAt", "desc");
-  const query = createdAt instanceof Timestamp ? ordered.where("createdAt", "<=", createdAt) : ordered;
+  const bounded = createdAt instanceof Timestamp ? ordered.where("createdAt", "<=", createdAt) : ordered;
+  const query = createdAt instanceof Timestamp && target?.selectedAfter ? bounded.where("createdAt", ">", target.selectedAfter) : bounded;
   const rows: QueryDocumentSnapshot[] = [];
   let cursor: QueryDocumentSnapshot | undefined;
   let turns: DocumentSnapshot[] = [];
@@ -82,7 +90,7 @@ export async function readConversationThroughSource(input: {
     for (let page = 0; page < MAX_PAGES; page++) {
       const snapshot = await (cursor ? query.startAfter(cursor) : query).limit(PAGE_SIZE).get();
       rows.push(...snapshot.docs);
-      const selected = precedingTurns(rows, source, chatBornAt, leadId);
+      const selected = precedingTurns(rows, source, chatBornAt, leadId, target || undefined);
       turns = selected.turns;
       cursor = snapshot.docs.at(-1);
       if (!cursor || snapshot.size < PAGE_SIZE ||
@@ -93,7 +101,7 @@ export async function readConversationThroughSource(input: {
     // boundary and scope even on the bounded compatibility query.
     if ((error as { code?: unknown })?.code !== 9) throw error;
     const legacy = await scoped.limit(PAGE_SIZE * MAX_PAGES).get();
-    turns = precedingTurns(legacy.docs, source, chatBornAt, leadId).turns;
+    turns = precedingTurns(legacy.docs, source, chatBornAt, leadId, target || undefined).turns;
   }
   return [...turns.reverse(), source];
 }

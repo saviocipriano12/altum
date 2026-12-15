@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { isMetaConversationChannelType } from "@/app/lib/server/meta-channel";
 import { queueAiConversationText } from "./text-delivery";
+import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { assertKnowledgeMediaSource, normalizeKnowledgeMedia, AiKnowledgeMediaPreparationError, AiKnowledgeMediaPendingError, type KnowledgeMediaRequest } from "./knowledge-media-outbox";
 export async function deliverAiKnowledgeMedia(input: KnowledgeMediaRequest & {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string; chatId: string; sourceMessageId: string; agentName: string;
 }) {
   const request = normalizeKnowledgeMedia(input);

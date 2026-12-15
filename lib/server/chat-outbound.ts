@@ -47,6 +47,8 @@ import { assertLegacyAutomationDeliveryAllowed, LegacyAutomationDeliveryError } 
 import { assertPostSaleOutboundAuthority, PostSaleOutboundAuthorityError } from "./commerce/shopify-post-sale-conversation";
 import { assertAppointmentNoticeAuthority, AppointmentNoticeChanged } from "./crm/appointment-notice";
 import { normalizeAppointmentNoticeProof, sameAppointmentNoticeProof, type AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
+import { assertAiOutboundConversationContext } from "./ai/outbound-conversation-context";
+import type { ConversationCommercialFence } from "./crm/conversation-commercial-context";
 
 type QueuedMedia = {
   tenantId: string;
@@ -63,6 +65,7 @@ type QueuedMedia = {
 };
 
 type QueuedText = {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string;
   chatId: string;
   text: string;
@@ -127,7 +130,7 @@ export async function queueTenantChatText(input: QueuedText) {
     clientRequestId: normalizeChatOutboundRequestId(input.clientRequestId),
   });
   return commitChatOutboundEnqueue({
-    tenantId, chatId, identity, actor: input.actor, replyToId, preview: text,
+    tenantId, chatId, identity, actor: input.actor, replyToId, preview: text, conversationFence: input.conversationFence,
     stateId: getChatStateDocId(tenantId, chatId), pauseAi: input.origin !== "ai",
     beforeCommit: input.atomicHandoffPause && handoffAckAuthorization ? async (batch, chat) => {
       if (handoffAckAuthorization.pausedUntilMs <= Date.now()) throw new HandoffPauseConflictError();
@@ -170,7 +173,7 @@ export async function queueTenantChatText(input: QueuedText) {
   });
 }
 
-export async function queueTenantHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; handoffReason?: string }) {
+export async function queueTenantHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; handoffReason?: string; conversationFence?: ConversationCommercialFence }) {
   const clientRequestId = handoffAcknowledgementRequestId(input.sourceMessageId);
   const identity = createChatOutboundIdentity({ tenantId: input.tenantId, chatId: input.chatId, clientRequestId });
   const [job, chat, state] = await adminDb.getAll(adminDb.collection("chat_outbound_jobs").doc(identity.jobId), adminDb.collection("chats").doc(input.chatId),
@@ -181,6 +184,7 @@ export async function queueTenantHandoffAcknowledgement(input: { tenantId: strin
   const authorization: HandoffAckAuthorization = prior || { token: randomUUID(), sourceMessageId: input.sourceMessageId, pausedUntilMs: Date.now() + 1800000,
     ownerId: String(chat.data()?.assignedTo || chat.data()?.ownerId || "") || null };
   const enqueue = (proof: HandoffAckAuthorization) => queueTenantChatText({ tenantId: input.tenantId, chatId: input.chatId, text: input.text, origin: "ai", aiSourceMessageId: input.sourceMessageId,
+    conversationFence: input.conversationFence,
     actor: { id: "altum_ai", name: input.agentName }, clientRequestId, handoffAckAuthorization: proof, atomicHandoffPause: true,
     handoffReason: input.handoffReason });
   try { return await enqueue(authorization); }
@@ -210,13 +214,14 @@ export async function queueTenantHandoffAlert(input: {
 }
 
 export async function queueTenantChatKnowledgeMedia(input: KnowledgeMediaRequest & {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string; chatId: string; aiSourceMessageId: string; actor: ChatDispatchActor; clientRequestId: string;
 }) {
   const request = normalizeKnowledgeMedia(input), tenantId = clean(input.tenantId, 180), chatId = clean(input.chatId, 180), aiSourceMessageId = clean(input.aiSourceMessageId, 240);
   if (!tenantId || !chatId || !aiSourceMessageId) throw new Error("Material sem tenant, conversa ou mensagem de origem.");
   await assertKnowledgeMediaSource(tenantId, request);
   const identity = createChatOutboundIdentity({ tenantId, chatId, clientRequestId: normalizeChatOutboundRequestId(input.clientRequestId) });
-  return commitChatOutboundEnqueue({ tenantId, chatId, identity, actor: input.actor, replyToId: null, preview: request.caption,
+  return commitChatOutboundEnqueue({ tenantId, chatId, identity, actor: input.actor, replyToId: null, preview: request.caption, conversationFence: input.conversationFence,
     stateId: getChatStateDocId(tenantId, chatId), pauseAi: false,
     fingerprint: createChatOutboundFingerprint(["ai-knowledge-v1", tenantId, chatId, aiSourceMessageId, request]),
     build: chat => ({ message: { text: request.caption, type: request.mediaType, channel: clean(chat.channel, 40) || "whatsapp", aiGenerated: true,
@@ -225,6 +230,7 @@ export async function queueTenantChatKnowledgeMedia(input: KnowledgeMediaRequest
 }
 
 export async function queueTenantChatVoice(input: {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string; chatId: string; text: string; voice?: string; maxChars?: number; aiSourceMessageId: string;
   aiDeliveryExpiresAt?: Date; actor: ChatDispatchActor; clientRequestId: string;
 }) {
@@ -233,7 +239,7 @@ export async function queueTenantChatVoice(input: {
   const request = normalizeAiVoiceRequest(input);
   const identity = createChatOutboundIdentity({ tenantId, chatId, clientRequestId: normalizeChatOutboundRequestId(input.clientRequestId) });
   return commitChatOutboundEnqueue({ tenantId, chatId, identity, actor: input.actor, replyToId: null,
-    preview: request.transcript, stateId: getChatStateDocId(tenantId, chatId), pauseAi: false,
+    preview: request.transcript, stateId: getChatStateDocId(tenantId, chatId), pauseAi: false, conversationFence: input.conversationFence,
     fingerprint: createChatOutboundFingerprint(["ai-voice-v1", tenantId, chatId, aiSourceMessageId, request]),
     build: (chat) => {
       if (chat.channel && chat.channel !== "whatsapp") throw new Error("Resposta em voz automatica disponivel apenas para WhatsApp.");
@@ -245,6 +251,7 @@ export async function queueTenantChatVoice(input: {
 }
 
 export async function queueTenantChatTemplate(input: {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string; chatId: string; templateName: string; languageCode?: string;
   bodyParams?: string[]; headerMedia?: Parameters<typeof sendTenantChatTemplate>[0]["headerMedia"];
   origin?: "ai"; aiSourceMessageId?: string;
@@ -262,7 +269,7 @@ export async function queueTenantChatTemplate(input: {
   const identity = createChatOutboundIdentity({ tenantId, chatId, clientRequestId: normalizeChatOutboundRequestId(input.clientRequestId) });
   const preview = displayText || outboundTemplatePreview(template);
   return commitChatOutboundEnqueue({ tenantId, chatId, identity, actor: input.actor, replyToId: null,
-    preview, stateId: getChatStateDocId(tenantId, chatId), pauseAi: input.origin !== "ai" && !input.ecommerceAuthority?.automatic,
+    preview, stateId: getChatStateDocId(tenantId, chatId), pauseAi: input.origin !== "ai" && !input.ecommerceAuthority?.automatic, conversationFence: input.conversationFence,
     beforeCommit: mcpApproval ? (batch, chat) => appendMcpMessageAcceptance(batch, { approval: mcpApproval, tenantId, chatId, ...identity, actor: input.actor, chat, payload: { kind: "template", ...template, displayText } }) : undefined,
     fingerprint: createChatOutboundFingerprint([input.origin === "ai" ? "ai-template-v1" : "template-v1", tenantId, chatId, template,
       ...(input.origin === "ai" ? [aiSourceMessageId] : []), ...(mcpApproval ? [mcpApproval] : []), ...(input.ecommerceAuthority ? [commerceSnapshotDigest(input.ecommerceAuthority)] : []), ...(displayText ? [displayText] : [])]),
@@ -430,6 +437,7 @@ async function assertAiOutboundDeliveryAllowed(job: Record<string, unknown>) {
   await assertMcpMessageDeliveryAllowed(job);
   await assertCampaignRecipientAllowed(job);
   if (job.origin !== "ai") return;
+  await assertAiOutboundConversationContext(job);
   if (job.aiDeliveryExpiresAt && timestampMs(job.aiDeliveryExpiresAt) <= Date.now()) {
     throw new Error("Resposta automatica desatualizada. Consulte novamente antes de confirmar preco ou estoque.");
   }
@@ -563,7 +571,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         const message = messageRef ? await transaction.get(messageRef) : null;
         if (messageRef && (!message?.exists || message.data()?.tenantId !== claimed.tenantId || message.data()?.chatId !== claimed.chatId)) throw new Error("Falha de integridade: mensagem de envio fora da conversa.");
         const confirmed = message && confirmedWhatsAppOutboundId(doc.id, job.data()!, message.id, message.data());
-        const siteConfirmed = (patch.errorCode === "AI_MODULE_DISABLED" || patch.errorCode === "AI_RESPONSES_PAUSED") && message &&
+        const siteConfirmed = message &&
           hasConfirmedSiteAiOutbound(doc.id, job.data()!, message.id, message.data());
         const campaignRef = claimed.kind === "campaign_delivery" ? adminDb.collection("outbound_campaign_deliveries").doc(String(claimed.campaignDeliveryId)) : null;
         const campaignDelivery = campaignRef ? await transaction.get(campaignRef) : null;
@@ -621,6 +629,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
           throw new Error("Falha de integridade: reserva de entrega fora da operacao aceita.");
         }
         if (job.data()?.providerAttemptStartedAt) throw new Error("Envio anterior exige reconciliacao antes de nova tentativa.");
+        if (job.get("origin") === "ai" && job.get("aiConversationContextDigest") !== claimed.aiConversationContextDigest) throw new Error("Falha de integridade: contexto da resposta alterado depois do aceite.");
         if (messageId && job.data()?.manualReprocessCount) {
           const existing = await transaction.get(adminDb.collection("messages").doc(messageId));
           if (confirmedWhatsAppOutboundId(doc.id, job.data()!, existing.id, existing.data())) {
@@ -629,6 +638,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         }
         await assertHumanOutboundAuthority(job.data() || {}, transaction);
         if (job.get("origin") === "ai") await assertCompanyAiResponseAllowed(String(job.get("tenantId")), transaction);
+        await assertAiOutboundConversationContext(job.data() || {}, transaction);
         await assertAutomaticContactConsent(job.data() || {}, transaction, job.createTime);
         await assertMcpMessageDeliveryAllowed(job.data() || {}, transaction);
         await assertCampaignRecipientAllowed(job.data() || {}, transaction);
@@ -820,7 +830,8 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
           pauseMinutes: 30,
           ...(postSaleProof ? { whatsappOnly: true } : {}),
           ...(postSaleProof || appointmentNoticeProof ? { allowTemplateFallback: false } : {}),
-          ...(appointmentNoticeProof || claimed.scheduledFollowUpId ? {onSiteDeliveryAttempt: beginDeliveryAttempt} : {}),
+          ...(appointmentNoticeProof || claimed.scheduledFollowUpId ? {onSiteDeliveryAttempt: beginDeliveryAttempt}
+            : claimed.origin === "ai" ? {onSiteDeliveryAttempt: () => assertAiOutboundDeliveryAllowed(claimed)} : {}),
           messageId,
           onDeliveryAttempt: beginDeliveryAttempt,
         });

@@ -6,6 +6,8 @@ import { buildOutgoingChatOperationalPatch } from "@/lib/server/chat-operations"
 import { assertChatStateScope } from "@/lib/chat-state-scope";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { prepareAiExecutionAuthority } from "@/lib/server/ai/execution-authority";
+import { prepareAiOutboundContext, aiOutboundContextDigest } from "@/lib/server/ai/outbound-conversation-context";
+import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 
 type Identity = ReturnType<typeof createChatOutboundIdentity>;
 type Row = Record<string, unknown>;
@@ -27,6 +29,7 @@ export async function commitChatOutboundEnqueue(input: {
   preview: string; stateId: string; pauseAi?: boolean;
   internalOnly?: boolean;
   preserveChatActivity?: boolean;
+  conversationFence?: ConversationCommercialFence;
   beforeCommit?: (batch: FirebaseFirestore.WriteBatch, chat: Row) => Promise<void>;
   build: (chat: Row) => { message: Row; job: Row };
 }) {
@@ -82,9 +85,12 @@ export async function commitChatOutboundEnqueue(input: {
     const currentSequence = input.internalOnly ? 0 : Number(chatData.outboundSequence || 0);
     if (!Number.isSafeInteger(currentSequence) || currentSequence < 0 || currentSequence >= Number.MAX_SAFE_INTEGER) throw new Error("Sequencia de envio invalida; reconciliacao necessaria.");
     const { message: messageData, job: jobData } = input.build(chatData);
+    const aiConversationContext = await prepareAiOutboundContext({ ...jobData, tenantId, chatId }, chat, input.conversationFence);
     const batch = adminDb.batch();
     if (!input.internalOnly) batch.create(messageRef, {
       ...messageData, tenantId, chatId, sender: "agent", senderId: input.actor.id, senderName: input.actor.name,
+      ...(aiConversationContext?.commercialFence ? { leadId: aiConversationContext.commercialFence.leadId,
+        commercialSelectionId: aiConversationContext.selectionId } : {}),
       status: "sending", deliveryStatus: "queued", deliveryError: "", deliveryErrorCode: "",
       clientRequestId: identity.clientRequestId, outboundJobId: identity.jobId,
       ...(input.replyToId ? { replyToId: input.replyToId } : {}),
@@ -92,6 +98,7 @@ export async function commitChatOutboundEnqueue(input: {
     });
     batch.create(jobRef, {
       ...jobData, tenantId, chatId, messageId: input.internalOnly ? null : identity.messageId, replyToId: input.replyToId,
+      ...(aiConversationContext ? { aiConversationContext, aiConversationContextDigest: aiOutboundContextDigest(aiConversationContext) } : {}),
       actorId: input.actor.id, actorName: input.actor.name, clientRequestId: identity.clientRequestId,
       requestFingerprint: fingerprint, sequence: currentSequence + 1,
       predecessorJobId: input.internalOnly ? null : clean(chatData.outboundTailJobId) || null,

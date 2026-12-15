@@ -180,15 +180,15 @@ test("a recreated target or chat and a selection without its matching event cann
   assert.equal((await target({ tenantId, chatId: f.chat.id })).ok, false);
 });
 
-test("answering agent cannot restore another purchase's memory or call a provider for a selected context", async () => {
+test("selecting a purchase does not enable an assistant disabled by the company", async () => {
   const f = await fixture(); assert.equal((await f.select()).status, 200);
   const message = await f.message("Meu orçamento é 2000 reais", true);
-  // Reach the purchase-context gate rather than stopping earlier on the plan.
+  // Reach the company's assistant setting rather than stopping on the plan.
   const entitlements = adminDb.collection("tenant_entitlements").doc(tenantId);
   await entitlements.update({ "modules.ai": true });
   try {
     const result = await handleIncomingMessage({ tenantId, chatId: f.chat.id, messageId: message.id });
-    assert.equal(result.decision, "skip"); assert.equal(result.reason, "selected_commercial_context_agent_pending");
+    assert.equal(result.decision, "skip"); assert.equal(result.reason, "tenant_ai_disabled");
   } finally { await entitlements.update({ "modules.ai": false }); }
 });
 
@@ -237,7 +237,7 @@ test("a model response arriving after reselection is discarded and an old source
   };
   try {
     const result = await observe({ tenantId, chatId: f.chat.id, messageId: message.id });
-    assert.equal(calls, 1); assert.equal(result.observed, false); assert.equal(result.reason, "conversation_commercial_context_changed");
+    assert.equal(calls, 1, JSON.stringify(result)); assert.equal(result.observed, false); assert.equal(result.reason, "conversation_commercial_context_changed");
     assert.equal((await f.purchase.get()).data()?.customFields?.orcamento, undefined);
     const runs = await adminDb.collection("crm_semantic_runs").where("tenantId", "==", tenantId).get();
     assert.equal(runs.size, 1); assert.equal(runs.docs[0].data().status, "discarded_context_changed");

@@ -5,6 +5,7 @@ import { getChatStateDocId } from "./agent";
 import { prepareConversationTurn, writeConversationTurn } from "./conversation-turn-store";
 import { deliverAiConversationText } from "./text-delivery";
 import { normalizePhone } from "@/app/lib/server/phone";
+import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 
 export type HandoffAckAuthorization = { token: string; sourceMessageId: string; pausedUntilMs: number; ownerId: string | null };
 export class HandoffPauseConflictError extends Error { constructor() { super("Pausa de encaminhamento substituida por controle humano ou nova mensagem."); this.name = "HandoffPauseConflictError"; } }
@@ -53,7 +54,7 @@ export async function pauseForAiHandoff(input: { tenantId: string; chatId: strin
     return proof;
   });
 }
-export async function deliverAiHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; authorization?: HandoffAckAuthorization | null; authorizePause?: boolean; handoffReason?: string }) {
+export async function deliverAiHandoffAcknowledgement(input: { tenantId: string; chatId: string; sourceMessageId: string; agentName: string; text: string; authorization?: HandoffAckAuthorization | null; authorizePause?: boolean; handoffReason?: string; conversationFence?: ConversationCommercialFence }) {
   let sent: { messageId: string; jobId: string; externalMessageId: string | null };
   if (input.authorizePause) {
     const outbound = await import("@/lib/server/chat-outbound");

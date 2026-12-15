@@ -3,9 +3,11 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import type { AppointmentNoticeProof } from "@/lib/appointment-notice-proof";
 import type { HandoffAckAuthorization } from "./handoff-delivery";
 import { createChatOutboundIdentity } from "@/lib/server/chat-outbound-idempotency";
+import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 
 /** A source turn and message slot refer to one durable delivery, not one LLM attempt. */
 export type AiConversationTextInput = {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string; chatId: string; sourceMessageId: string; slot: "primary" | "secondary" | "checkout" | "asset_caption" | "asset_failure" | "handoff_ack";
   text: string; agentName: string; freshUntil?: Date;
   handoffAckAuthorization?: HandoffAckAuthorization;
@@ -25,6 +27,7 @@ export async function queueAiConversationText(input: AiConversationTextInput) {
   const outbound = await import("@/lib/server/chat-outbound");
   return outbound.queueTenantChatText({ tenantId: input.tenantId, chatId: input.chatId,
     text: input.text, origin: "ai", aiSourceMessageId: input.sourceMessageId,
+    conversationFence: input.conversationFence,
     aiDeliveryExpiresAt: input.freshUntil, handoffAckAuthorization: input.handoffAckAuthorization, appointmentNoticeProof: input.appointmentNoticeProof,
     actor: { id: "altum_ai", name: input.agentName }, clientRequestId });
 }

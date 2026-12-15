@@ -554,6 +554,10 @@ function summarizeLeadMemoryForAgent(leadMemory: AltumLeadMemory | null) {
     .map((item) => cleanLeadFacingCampaignText(item, 80))
     .filter(Boolean);
   return [
+    leadMemory.recommendedOffer ? `oferta sugerida anteriormente: ${leadMemory.recommendedOffer}` : "",
+    leadMemory.budgetBand ? `orcamento registrado: ${leadMemory.budgetBand}` : "",
+    leadMemory.urgency ? `prazo ou urgencia registrados: ${leadMemory.urgency}` : "",
+    leadMemory.decisionMaker ? `decisor registrado: ${leadMemory.decisionMaker}` : "",
     relationshipEvidence.confirmed.length
       ? `fatos confirmados pelo relacionamento: ${relationshipEvidence.confirmed.join("; ")}`
       : "",
@@ -5048,11 +5052,12 @@ export async function handleIncomingMessage(
     return { decision: "skip", reason: "already_processed" };
   }
 
-  const [chatSnap, messageSnap, tenantSettings] = await Promise.all([
+  const [chatSnap, initialMessageSnap, tenantSettings] = await Promise.all([
     adminDb.collection("chats").doc(chatId).get(),
     adminDb.collection("messages").doc(messageId).get(),
     getTenantSettings(tenantId),
   ]);
+  let messageSnap = initialMessageSnap;
 
   if (!chatSnap.exists || !messageSnap.exists) {
     return { decision: "skip", reason: "chat_or_message_not_found" };
@@ -5084,14 +5089,12 @@ export async function handleIncomingMessage(
   if (sanitizeText(chatData.leadId, 180)) {
     const target = await getUnambiguousConversationLead({ tenantId, chatId });
     if (!target.ok) return { decision: "skip", reason: target.reason };
-    // Do not restore another purchase's chat memory or spend on an answer until
-    // the answering agent has a selection-scoped memory contract.
-    if (target.selectionId) return { decision: "skip", reason: "selected_commercial_context_agent_pending" };
     if (target.leadId !== chatData.leadId || (incomingMessage.leadId && incomingMessage.leadId !== target.leadId)) {
       return { decision: "skip", reason: "conversation_commercial_context_changed" };
     }
     conversationFence = { tenantId, chatId, leadId: target.leadId, leadGeneration: target.generation,
       chatGeneration: target.chatGeneration, contactId: target.contactId, contactGeneration: target.contactGeneration,
+      ...(target.selectionId ? { selectionId: target.selectionId } : {}),
       messageId, messageVersion: messageSnap.updateTime! };
   }
 
@@ -5125,6 +5128,10 @@ export async function handleIncomingMessage(
     if (!multimodal.conversationFence) return { decision: "skip", reason: "conversation_commercial_context_changed" };
     conversationFence = multimodal.conversationFence;
     if (!await adminDb.runTransaction(tx => matchesConversationCommercialFence(tx, conversationFence!), { readOnly: true })) return { decision: "skip", reason: "conversation_commercial_context_changed" };
+    if (!messageSnap.updateTime?.isEqual(conversationFence.messageVersion)) {
+      messageSnap = await messageSnap.ref.get();
+      if (!messageSnap.updateTime?.isEqual(conversationFence.messageVersion)) return { decision: "skip", reason: "conversation_commercial_context_changed" };
+    }
   }
   const messageType = sanitizeText(incomingMessage.type, 40);
   const explicitInboundText = sanitizeText(
@@ -5327,7 +5334,7 @@ export async function handleIncomingMessage(
     : null;
   const customerCallbackAt = callbackTime && Date.parse(callbackTime.startAt) > Date.now() ? callbackTime.startAt : null;
   const [conversation, kbDocs, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
-    fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId }),
+    fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId, conversationFence }),
     fetchKbDocs(
       tenantId,
       inboundText,
@@ -5496,7 +5503,7 @@ export async function handleIncomingMessage(
     if (!await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId })) {
       return { decision: "skip", reason: "appointment_status_superseded" };
     }
-    const delivery = { tenantId, chatId, sourceMessageId: messageId, slot: "primary" as const };
+    const delivery = { tenantId, chatId, sourceMessageId: messageId, conversationFence, slot: "primary" as const };
     const { jobId } = aiConversationTextIdentity(delivery);
     const previous = (await adminDb.collection("chat_outbound_jobs").doc(jobId).get()).data();
     const previousProof = normalizeAppointmentNoticeProof(previous?.appointmentNoticeProof);
@@ -6762,7 +6769,7 @@ const handlerEffects: HandlerEffect[] = [];
     }
 
     await prepareHandlerHandoffEffects({ tenantId, chatId, messageId, result: { decision: "handoff", reason: decisionReasonForQueue }, effects: handlerEffects,
-      delivery: { tenantId, chatId, sourceMessageId: messageId, agentName: agentDisplayName,
+      delivery: { tenantId, chatId, sourceMessageId: messageId, conversationFence, agentName: agentDisplayName,
         text: leadAck, authorizePause: handoffNotifySuccessCount > 0 || handoffTaskRecorded } });
     try {
       return (await resumeHandlerEffects({ tenantId, chatId, messageId }))!;
@@ -7171,7 +7178,7 @@ const handlerEffects: HandlerEffect[] = [];
       let templateMessageId: string | null = null;
       try {
         const templatePayload = await deliverAiConversationTemplate({
-          tenantId, chatId, sourceMessageId: messageId, agentName: agentDisplayName,
+          tenantId, chatId, sourceMessageId: messageId, conversationFence, agentName: agentDisplayName,
           templateName: sentTemplateName,
           languageCode: sentTemplateLanguage,
           bodyParams: sentTemplateParams,
@@ -7210,7 +7217,7 @@ const handlerEffects: HandlerEffect[] = [];
             chatId,
             voice: aiConfig.voiceReplyVoice,
             maxChars: aiConfig.voiceReplyMaxChars,
-            sourceMessageId: messageId, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil,
+            sourceMessageId: messageId, conversationFence, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil,
           });
           sentOutboundMessageId = voiceSent.externalMessageId;
           voiceReplySent = true;
@@ -7240,7 +7247,7 @@ const handlerEffects: HandlerEffect[] = [];
       }
 
       if (!voiceReplySent) {
-        const sent = await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+        const sent = await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId, conversationFence,
           slot: "primary", text: shouldSendVoiceReply || voiceRequestedThisTurn ? finalOutboundText : primaryTextToSend,
           agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil, appointmentNoticeProof: appointmentConfirmation?.proof });
         queuedPrimaryTextMessageId = sent.messageId;
@@ -7248,7 +7255,7 @@ const handlerEffects: HandlerEffect[] = [];
       }
     }
   } else if ((isMetaConversation && metaChannel && metaRecipientId) || chatChannel === "site_chat") {
-    const sent = await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+    const sent = await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId, conversationFence,
       slot: "primary", text: voiceRequestedThisTurn ? finalOutboundText : primaryTextToSend,
       agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil, appointmentNoticeProof: appointmentConfirmation?.proof });
     queuedPrimaryTextMessageId = sent.messageId;
@@ -7273,12 +7280,12 @@ const handlerEffects: HandlerEffect[] = [];
   }
 
   if (secondaryResponseText && !sentAsTemplate && !voiceReplySent) {
-    await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+    await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId, conversationFence,
       slot: "secondary", text: secondaryResponseText, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
   }
 
   if (checkoutStandaloneText && !appointmentConfirmation && !sentAsTemplate && !whatsappServiceWindowClosed) {
-    await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+    await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId, conversationFence,
       slot: "checkout", text: checkoutStandaloneText, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
   }
 
@@ -7297,7 +7304,7 @@ const handlerEffects: HandlerEffect[] = [];
       sanitizeText(mediaDoc.content, 180) ||
       "Material relacionado ao que voce pediu.";
     try {
-      await deliverAiKnowledgeMedia({ tenantId, chatId, sourceMessageId: messageId, agentName: agentDisplayName,
+      await deliverAiKnowledgeMedia({ tenantId, chatId, sourceMessageId: messageId, conversationFence, agentName: agentDisplayName,
         kbDocId: mediaDoc.id, mediaUrl: mediaDoc.mediaUrl, mediaStoragePath: mediaDoc.mediaStoragePath || "",
         mediaType: mediaDoc.mediaType, caption: mediaCaption, filename: mediaDoc.mediaTitle || mediaDoc.serviceKey || "Material enviado pela IA" });
       mediaAssetSent = true;
@@ -7307,7 +7314,7 @@ const handlerEffects: HandlerEffect[] = [];
       console.error("Falha ao enviar midia da base pela IA:", error);
       const mediaFailureText = "Nao consegui carregar esse material agora. Posso pedir ajuda da equipe para conferir?";
       try {
-        await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId,
+        await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId, conversationFence,
           slot: "asset_failure", text: mediaFailureText, agentName: agentDisplayName });
       } catch (fallbackError) {
         console.error("Falha ao avisar o cliente sobre a midia indisponivel:", fallbackError);

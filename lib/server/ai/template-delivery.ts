@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
+import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 
 /** One closed-window follow-up per source turn, independent of worker/LLM retries. */
 export async function deliverAiConversationTemplate(input: {
+  conversationFence?: ConversationCommercialFence;
   tenantId: string; chatId: string; sourceMessageId: string; agentName: string;
   templateName: string; languageCode?: string; bodyParams?: string[];
 }) {
