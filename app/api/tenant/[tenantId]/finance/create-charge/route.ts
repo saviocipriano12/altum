@@ -19,6 +19,8 @@ import {
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { assertAssignedCommercialRecordAccess, assertLeadCommercialAccess } from "@/lib/server/commercial-access";
 import { assertTransactionalTenantAuthority } from "@/lib/server/tenant-operation-authority";
+import { CommercialCustomerError, ensureCommercialAsaasCustomer } from "@/lib/server/asaas-commercial-customer";
+import { normalizeBrazilianDocument } from "@/lib/brazilian-document";
 
 const ASAAS_API_URL = process.env.ASAAS_API_URL || "https://api.asaas.com/v3";
 const ASAAS_API_KEY = process.env.ASAAS_API_KEY;
@@ -90,43 +92,9 @@ function assertChargeableBudget(budget: FirebaseFirestore.DocumentData | undefin
   }
 }
 
-async function ensureAsaasCustomer(input: {
-  name: string;
-  email: string;
-  cpfCnpj?: string;
-  phone?: string;
-}, signal: AbortSignal) {
-  const searchRes = await fetch(`${ASAAS_API_URL}/customers?email=${encodeURIComponent(input.email)}`, {
-    headers: { access_token: ASAAS_API_KEY as string },
-    signal,
-  });
-  if (!searchRes.ok) throw new Error("charge_customer_lookup_unavailable");
-  const searchData = await searchRes.json();
-  if (!Array.isArray(searchData?.data)) throw new Error("charge_customer_lookup_unavailable");
-
-  if (searchData.data.length > 0) {
-    const customerId = clean(searchData.data[0]?.id, 180);
-    if (!customerId) throw new Error("charge_customer_lookup_unavailable");
-    return customerId;
-  }
-
-  const createRes = await fetch(`${ASAAS_API_URL}/customers`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", access_token: ASAAS_API_KEY as string },
-    signal,
-    body: JSON.stringify({
-      name: input.name,
-      email: input.email,
-      cpfCnpj: input.cpfCnpj,
-      mobilePhone: input.phone,
-    }),
-  });
-  const createData = await createRes.json();
-  const customerId = clean(createData?.id, 180);
-  if (!createRes.ok || !customerId) {
-    throw new Error("charge_customer_unavailable");
-  }
-  return customerId;
+function customerIdentity(lead: FirebaseFirestore.DocumentData) {
+  return JSON.stringify([clean(lead.nome, 180), clean(lead.email, 180).toLowerCase(),
+    clean(lead.telefone, 40).replace(/\D/g, ""), normalizeBrazilianDocument(lead.cpfCnpj || lead.cpf || lead.cnpj)]);
 }
 
 export async function POST(
@@ -237,12 +205,21 @@ export async function POST(
       assertChargeableBudget(budget, { tenantId, leadId, amount });
     }
 
-    const customerName = clean(body.customerInfo?.name, 180) || clean(lead.nome, 180);
-    const customerEmail = clean(body.customerInfo?.email, 180) || clean(lead.email, 180);
-    const customerPhone = clean(body.customerInfo?.phone, 40) || clean(lead.telefone, 40);
-    const customerCpfCnpj = clean(body.customerInfo?.cpfCnpj, 30);
+    const initialCustomerIdentity = customerIdentity(lead);
+    const customerName = clean(lead.nome, 180);
+    const customerEmail = clean(lead.email, 180);
+    const customerPhone = clean(lead.telefone, 40);
+    const registeredDocument = normalizeBrazilianDocument(lead.cpfCnpj || lead.cpf || lead.cnpj);
+    const customerCpfCnpj = normalizeBrazilianDocument(body.customerInfo?.cpfCnpj) || registeredDocument;
+    const issuing = execution === "issue";
+    if (issuing && ((body.customerInfo?.name && clean(body.customerInfo.name, 180) !== customerName) ||
+      (body.customerInfo?.email && clean(body.customerInfo.email, 180).toLowerCase() !== customerEmail.toLowerCase()) ||
+      (body.customerInfo?.phone && clean(body.customerInfo.phone, 40).replace(/\D/g, "") !== customerPhone.replace(/\D/g, "")) ||
+      (registeredDocument && customerCpfCnpj !== registeredDocument))) {
+      throw new RouteAuthError(409, "charge_customer_outdated", "Os dados do pagador mudaram. Confira nome, e-mail e CPF/CNPJ antes de emitir.");
+    }
 
-    if (!customerName || !customerEmail) {
+    if (issuing && (!customerName || !customerEmail)) {
       return NextResponse.json({ error: "Lead precisa ter nome e email para gerar cobranca." }, { status: 400 });
     }
 
@@ -327,6 +304,17 @@ export async function POST(
       return { financeRef, reconcileOnly };
     });
     const { financeRef, reconcileOnly } = reservation;
+    async function assertCustomerBeforeCreate() {
+      await adminDb.runTransaction(async tx => {
+        const authority = await assertTransactionalTenantAuthority(tx, { tenantId, userId: user.uid, capability: "manage_commercial", module: "crm" });
+        const [current, customer] = await tx.getAll(actionRef, leadSnap.ref);
+        if (!ownsChargeExecution(current, attemptId, financeRef.id) || current.get("executionPhase") !== "preparing" ||
+          customer.get("tenantId") !== tenantId || !chargeSourceMatches(customer, leadSnap.createTime) || customerIdentity(customer.data()!) !== initialCustomerIdentity) {
+          throw new RouteAuthError(409, "charge_customer_outdated", "O pagador ou a revisão mudou. Confira os dados da cobrança antes de emitir.");
+        }
+        assertAssignedCommercialRecordAccess(authority, user.uid, customer.data()!);
+      });
+    }
 
     async function recordAttemptFailure(providerRejected = false) {
       return adminDb.runTransaction(async tx => {
@@ -344,12 +332,15 @@ export async function POST(
     }
 
     let chargeData: Record<string, unknown> | null = null;
+    let executionCustomerId = clean(action.executionCustomerId, 180);
     try {
       const providerSignal = AbortSignal.timeout(15_000);
       chargeData = await findAsaasChargeByExternalReference(externalReference, providerSignal);
       if (!chargeData) {
         if (reconcileOnly) throw new Error("charge_waiting_for_provider_reconciliation");
-        const customerId = await ensureAsaasCustomer({
+        const customerId = await ensureCommercialAsaasCustomer({
+          tenantId, leadId, generation: leadSnap.createTime!, apiUrl: ASAAS_API_URL, apiKey: ASAAS_API_KEY,
+          beforeCreate: assertCustomerBeforeCreate,
           name: customerName,
           email: customerEmail,
           cpfCnpj: customerCpfCnpj || undefined,
@@ -362,7 +353,7 @@ export async function POST(
           if (!ownsChargeExecution(current, attemptId, financeRef.id) || current.get("executionPhase") !== "preparing") {
             throw new RouteAuthError(409, "charge_action_not_ready", "A situação da cobrança mudou. Atualize a fila.");
           }
-          if (customer.get("tenantId") !== tenantId || !chargeSourceMatches(customer, leadSnap.createTime)) {
+          if (customer.get("tenantId") !== tenantId || !chargeSourceMatches(customer, leadSnap.createTime) || customerIdentity(customer.data()!) !== initialCustomerIdentity) {
             throw new RouteAuthError(409, "charge_customer_outdated", "O vínculo do cliente mudou. Confira os dados da cobrança.");
           }
           assertAssignedCommercialRecordAccess(authority, user.uid, customer.data()!);
@@ -381,8 +372,9 @@ export async function POST(
             throw new RouteAuthError(409, "charge_finance_outdated", "Confira o lançamento vinculado antes de emitir a cobrança.");
           }
           providerSignal.throwIfAborted();
-          tx.update(actionRef, { executionPhase: "dispatching", updatedAt: FieldValue.serverTimestamp() });
+          tx.update(actionRef, { executionPhase: "dispatching", executionCustomerId: customerId, updatedAt: FieldValue.serverTimestamp() });
         });
+        executionCustomerId = customerId;
         const chargeRes = await fetch(`${ASAAS_API_URL}/payments`, {
           method: "POST",
           headers: { "Content-Type": "application/json", access_token: ASAAS_API_KEY },
@@ -407,6 +399,10 @@ export async function POST(
         chargeData = receipt;
       }
     } catch (error) {
+      if (error instanceof CommercialCustomerError) {
+        await recordAttemptFailure();
+        return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+      }
       if (error instanceof RouteAuthError || error instanceof TenantAccessError) {
         await recordAttemptFailure();
         throw error;
@@ -422,6 +418,10 @@ export async function POST(
       }
     }
 
+    if (executionCustomerId && chargeData?.customer !== executionCustomerId) {
+      await recordAttemptFailure();
+      return NextResponse.json({ error: "O pagador da cobrança retornada ainda precisa ser conferido. Confira esta mesma emissão antes de criar outra.", code: "charge_reconciliation_pending" }, { status: 502 });
+    }
     const receipt = chargeData;
     if (!receipt) {
       throw new RouteAuthError(502, "charge_reconciliation_pending", "Confira esta mesma emissão antes de preparar outra cobrança.");

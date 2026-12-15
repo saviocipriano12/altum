@@ -47,6 +47,6 @@ test('commercial charge helpers resolve due date and description with safe fallb
     resolveChargeDescription({ budgetTitle: 'Proposta março', customerName: 'Cliente Y' }),
     'Proposta março'
   );
-  assert.equal(resolveChargeDescription({ customerName: 'Cliente Y' }), 'Cobranca ALTUM - Cliente Y');
-  assert.equal(resolveChargeDescription({}), 'Cobranca ALTUM - Cliente');
+  assert.equal(resolveChargeDescription({ customerName: 'Cliente Y' }), 'Cobrança — Cliente Y');
+  assert.equal(resolveChargeDescription({}), 'Cobrança — Cliente');
 });

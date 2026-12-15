@@ -48,6 +48,7 @@ import { supportChargeHelpHref } from "@/lib/client-support";
 import { canEditProposalDraft, ProposalDraftEditor } from "./proposal-draft-editor";
 import { expiredProposal, localDay, proposalStatus, proposalStatusLabel, supersededProposal, type ProposalVersionLink } from "@/lib/commercial-proposal-status";
 import { proposalDeliveryConversationHref } from "@/lib/conversation-source-link";
+import { formatBrazilianDocument, isValidBrazilianDocument, normalizeBrazilianDocument } from "@/lib/brazilian-document";
 import styles from "./sales-workspace.module.css";
 
 type ProposalRecovery = (ProposalCreateRecovery & { requestId: string }) | { state: "checking" | "error" };
@@ -63,6 +64,9 @@ type LeadItem = {
   empresa?: string;
   email?: string;
   telefone?: string;
+  cpfCnpj?: string;
+  cpf?: string;
+  cnpj?: string;
   pipelineStage?: string;
   stage?: string;
   potentialValue?: number | null;
@@ -302,6 +306,8 @@ function CommercialWorkspace() {
   const activeWorkspace = useRef(true);
   const [wide, setWide] = useState(false);
   const [review, setReview] = useState<CommercialReview | null>(null);
+  const [payerDocument, setPayerDocument] = useState({ actionId: "", value: "" });
+  const [payerError, setPayerError] = useState<string | null>(null);
   const [draftToEdit, setDraftToEdit] = useState<BudgetItem | null>(null);
   const [focusBillingId, setFocusBillingId] = useState<string | null>(null);
   const billingHeading = useRef<HTMLHeadingElement>(null);
@@ -995,13 +1001,14 @@ function CommercialWorkspace() {
     }
   }
 
-  async function executeApprovedCharge(action: CommercialChargeAction, reconcileOnly = false) {
+  async function executeApprovedCharge(action: CommercialChargeAction, reconcileOnly = false, cpfCnpj?: string) {
     if (!tenant?.tenantId || !canOperate || operation.current) return;
     operation.current = true;
     setBusyId(action.id);
     setError(null);
     setNotice(null);
     setChargePreview(null);
+    let customerFailure: string | null = null;
     try {
       const lead = leads.find((item) => item.id === action.leadId);
       const response = await authedFetch(`/api/tenant/${tenant.tenantId}/finance/create-charge`, {
@@ -1016,14 +1023,17 @@ function CommercialWorkspace() {
           amount: action.amount,
           dueDate: action.payload?.dueDate,
           billingType: action.payload?.billingType,
-          customerInfo: { name: lead?.nome, email: lead?.email, phone: lead?.telefone },
+          customerInfo: reconcileOnly ? undefined : { name: lead?.nome, email: lead?.email, phone: lead?.telefone,
+            cpfCnpj: normalizeBrazilianDocument(cpfCnpj) || undefined },
         }), signal: AbortSignal.timeout(25_000),
       });
-      const payload = (await response.json().catch(() => ({}))) as ChargePreview & { error?: string };
+      const payload = (await response.json().catch(() => ({}))) as ChargePreview & { error?: string; code?: string };
       if (!response.ok || payload.error || !payload.chargeId || !payload.financeId) {
+        if (payload.code?.startsWith("charge_customer")) customerFailure = payload.error || "Confira os dados do pagador.";
         throw new Error(payload.error || "A emissão ainda não foi confirmada. Confira esta cobrança antes de iniciar outra.");
       }
       setChargePreview(payload);
+      setPayerDocument({ actionId: "", value: "" });
       setSalesLocation("finance", { recordId: payload.financeId });
       setNotice(CHARGE_CONFIRMED_MESSAGE);
       await load();
@@ -1042,6 +1052,10 @@ function CommercialWorkspace() {
       setError(err instanceof TypeError || (err instanceof DOMException && err.name === "TimeoutError")
         ? "A emissão ainda está em verificação. Confira a mesma cobrança na fila antes de começar outra."
         : err instanceof Error ? err.message : "Não foi possível conferir a emissão.");
+      if (customerFailure && !reconcileOnly) {
+        setReview({ kind: "charge", item: action });
+        setPayerError(customerFailure);
+      }
     } finally {
       operation.current = false;
       setBusyId(null);
@@ -1245,10 +1259,20 @@ function CommercialWorkspace() {
 
   function confirmReview() {
     if (!review || operation.current) return;
+    if (review.kind === "charge") {
+      const customer = leads.find(lead => lead.id === review.item.leadId);
+      if (!customer?.nome || !customer.email) { setPayerError("Confira o nome e o e-mail no cadastro do cliente antes de emitir."); return; }
+      if (payerDocument.value && !isValidBrazilianDocument(payerDocument.value)) {
+        setPayerError("Informe um CPF ou CNPJ válido.");
+        document.getElementById("charge-payer-document")?.focus();
+        return;
+      }
+    }
     reviewDialog.current?.close();
     if (review.kind === "proposal") void approveAndDeliverBudget(review.item);
     if (review.kind === "accept_proposal") void updateBudgetStatus(review.item, "Aprovado");
-    if (review.kind === "charge") void executeApprovedCharge(review.item);
+    if (review.kind === "charge") void executeApprovedCharge(review.item, false,
+      payerDocument.actionId === review.item.id ? payerDocument.value : undefined);
     if (review.kind === "finance") void updateFinanceStatus(review.item.id, review.status, review.item.status?.trim() || "");
   }
 
@@ -1265,7 +1289,13 @@ function CommercialWorkspace() {
         {canOperate ? <CrmButton type="button" disabled={Boolean(busyId) || loading || pendingLinks}
           onClick={() => {
             if (action.status === "pending_approval") void approveChargeDraft(action);
-            else if (canReviewEmission) setReview({ kind: "charge", item: action });
+            else if (canReviewEmission) {
+              const customer = leads.find(lead => lead.id === action.leadId);
+              setPayerDocument(previous => previous.actionId === action.id ? previous : { actionId: action.id,
+                value: formatBrazilianDocument(customer?.cpfCnpj || customer?.cpf || customer?.cnpj) });
+              setPayerError(null);
+              setReview({ kind: "charge", item: action });
+            }
             else if (canReconcileEmission) void executeApprovedCharge(action, true);
             else void load();
           }}>
@@ -1596,7 +1626,7 @@ function CommercialWorkspace() {
             void load();
           }} />
       ) : null}
-      <dialog ref={reviewDialog} className={styles.review} aria-labelledby="sales-review-title" onClose={() => setReview(null)} onKeyDown={event => event.stopPropagation()}>
+      <dialog ref={reviewDialog} className={styles.review} aria-labelledby="sales-review-title" onClose={() => { setReview(null); setPayerError(null); }} onKeyDown={event => event.stopPropagation()}>
         {review ? <>
           <h2 id="sales-review-title" className={styles.detailTitle}>{reviewTitle}</h2>
           <p className="mt-2 text-sm font-medium">{reviewItemName} · {formatCrmMoney(reviewAmount)}</p>
@@ -1605,8 +1635,21 @@ function CommercialWorkspace() {
             {review.item.resumo ? <p className={`${styles.docText} mt-2`}>{review.item.resumo}</p> : null}
           </> : review.kind === "accept_proposal" ? (
             <p className={`${styles.muted} mt-2`}>Confirme se {review.item.leadName || "o cliente"} aceitou a proposta. O aceite vincula um valor a receber à venda. O link de pagamento é preparado em uma etapa separada.</p>
-          ) : review.kind === "charge" ? (
-            <p className={`${styles.muted} mt-2`}>{leads.find(lead => lead.id === review.item.leadId)?.nome || "Cliente vinculado"} · {formatBillingLabel(review.item.payload?.billingType)} · Vencimento {formatIsoDayPt(review.item.payload?.dueDate || undefined)}</p>
+          ) : review.kind === "charge" ? (<>
+            <p className={`${styles.muted} mt-2`}>{formatBillingLabel(review.item.payload?.billingType)} · Vencimento {formatIsoDayPt(review.item.payload?.dueDate || undefined)}</p>
+            <div className="mt-4 min-w-0 space-y-1">
+              <p className="text-xs font-medium">Pagador</p>
+              <p className="break-words text-sm">{leads.find(lead => lead.id === review.item.leadId)?.nome || "Cliente vinculado"}</p>
+              <p className={`${styles.muted} break-all`}>{leads.find(lead => lead.id === review.item.leadId)?.email || "E-mail não informado"}</p>
+            </div>
+            <label htmlFor="charge-payer-document" className="mt-4 block text-xs font-medium">CPF ou CNPJ do pagador</label>
+            <CrmInput id="charge-payer-document" className="mt-1 w-full" type="text" autoCapitalize="characters" autoComplete="off" maxLength={18}
+              value={payerDocument.actionId === review.item.id ? payerDocument.value : ""} aria-describedby="charge-payer-help"
+              aria-invalid={Boolean(payerDocument.value && !isValidBrazilianDocument(payerDocument.value))}
+              onChange={event => { setPayerDocument({ actionId: review.item.id, value: formatBrazilianDocument(event.target.value) }); setPayerError(null); }} />
+            <p id="charge-payer-help" className={`${styles.muted} mt-1`}>Necessário apenas se o pagador ainda não estiver cadastrado.</p>
+            {payerError ? <p role="alert" className="mt-2 text-sm text-[var(--cliente-danger)]">{payerError}</p> : null}
+          </>
           ) : review.status === "pago" ? (
             <p className={`${styles.muted} mt-2`}>Confirme se o cliente já pagou. A Cyprian vai registrar o valor como recebido.</p>
           ) : <p className={`${styles.muted} mt-2`}>{financeStatusLabel(review.item)} → {financeStatusLabel({ ...review.item, status: review.status })}</p>}

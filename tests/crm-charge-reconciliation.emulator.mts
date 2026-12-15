@@ -20,13 +20,15 @@ const tenantId = `qa_charge_${randomUUID()}`, uid = `${tenantId}_operator`, lead
 const managerId = `${tenantId}_manager`;
 const context = { params: Promise.resolve({ tenantId }) };
 const originalFetch = globalThis.fetch;
-const payments = new Map<string, { id: string; externalReference: string; invoiceUrl: string; billingType: string }>();
+const payments = new Map<string, { id: string; externalReference: string; invoiceUrl: string; billingType: string; customer: string }>();
+const customers = new Map<string, { id: string; externalReference: string; email: string }>();
 const emitted: string[] = [];
 const ledgers: string[] = [];
 let providerMode = "lost-response";
 let qrAvailable = true;
 let pauseCustomerLookup: (() => Promise<void>) | undefined;
 let pausePaymentReceipt: (() => Promise<void>) | undefined;
+let wrongReceiptCustomer = false;
 let token: string;
 let managerToken: string;
 
@@ -37,7 +39,16 @@ globalThis.fetch = (url, init) => {
   if (target.pathname === "/v3/customers") {
     const wait = pauseCustomerLookup?.();
     pauseCustomerLookup = undefined;
-    const result = Response.json({ data: [{ id: "customer_test" }] });
+    assert.ok(target.searchParams.get("externalReference"), "Existing fixtures identify a known customer by its exact application reference");
+    const externalReference = target.searchParams.get("externalReference")!;
+    const customer = { id: "customer_" + createHash("sha256").update(externalReference).digest("hex").slice(0, 20), externalReference, email: "contato@qa.invalid" };
+    customers.set(customer.id, customer);
+    const result = Response.json({ data: [customer], hasMore: false });
+    return wait ? wait.then(() => result) : Promise.resolve(result);
+  }
+  if (target.pathname.startsWith("/v3/customers/")) {
+    const wait = pauseCustomerLookup?.(); pauseCustomerLookup = undefined;
+    const result = Response.json(customers.get(target.pathname.split("/").at(-1)!));
     return wait ? wait.then(() => result) : Promise.resolve(result);
   }
   if (target.pathname.endsWith("/pixQrCode")) {
@@ -46,16 +57,17 @@ globalThis.fetch = (url, init) => {
   }
   assert.equal(target.pathname, "/v3/payments");
   if (init?.method === "POST") {
-    const { externalReference, billingType } = JSON.parse(String(init.body)) as { externalReference: string; billingType: string };
+    const { externalReference, billingType, customer } = JSON.parse(String(init.body)) as { externalReference: string; billingType: string; customer: string };
     emitted.push(externalReference);
     assert.ok(["lost-response", "confirmed"].includes(providerMode));
     const receipt = { id: "pay_" + externalReference.slice("altum:".length), externalReference,
-      invoiceUrl: "https://example.test/pay", billingType };
+      invoiceUrl: "https://example.test/pay", billingType, customer };
     payments.set(externalReference, receipt);
     if (providerMode === "confirmed") {
       const wait = pausePaymentReceipt?.();
       pausePaymentReceipt = undefined;
-      return wait ? wait.then(() => Response.json(receipt)) : Promise.resolve(Response.json(receipt));
+      const response = () => Response.json(wrongReceiptCustomer ? { ...receipt, customer: "customer_someone_else" } : receipt);
+      return wait ? wait.then(response) : Promise.resolve(response());
     }
     return Promise.reject(new Error("Simulated provider response lost"));
   }
@@ -85,7 +97,7 @@ before(async () => {
 
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const collection of ["financeiro", "orcamentos", "commercial_agent_actions", "leads", "tenant_entitlements", "tenant_users", "users", "tenants"]) {
+  for (const collection of ["financeiro", "orcamentos", "commercial_agent_actions", "commercial_payer_bindings", "leads", "tenant_entitlements", "tenant_users", "users", "tenants"]) {
     const records = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     for (const record of records.docs) await adminDb.recursiveDelete(record.ref);
   }
@@ -390,4 +402,56 @@ test("a receipt for an expired dispatch is recovered once and a delayed response
   assert.equal(ledger.get("status"), "pago");
   assert.equal(ledger.get("payoutStatus"), "liquidado");
   assert.equal(emitted.length, calls + 1);
+});
+
+test("an emission cannot substitute a different payer email supplied by the browser", async () => {
+  const ref = await preparedAction("qa-payer-body-replaced"), calls = emitted.length;
+  const response = await issueCharge(request({ ...input, approvalActionId: ref.id, customerInfo: { email: "outro@qa.invalid" } }), context);
+  assert.equal(response.status, 409); assert.equal((await response.json()).code, "charge_customer_outdated");
+  assert.equal(emitted.length, calls); assert.equal((await ref.get()).get("status"), "approved");
+});
+
+test("payer identity changed during lookup prevents the payment dispatch", async () => {
+  const ref = await preparedAction("qa-payer-changed-during-lookup"), calls = emitted.length;
+  providerMode = "confirmed";
+  pauseCustomerLookup = async () => { await adminDb.collection("leads").doc(leadId).update({ email: "alterado@qa.invalid" }); };
+  try {
+    const response = await issueCharge(request({ ...input, approvalActionId: ref.id }), context);
+    assert.equal(response.status, 409); assert.equal((await response.json()).code, "charge_customer_outdated");
+    assert.equal(emitted.length, calls); assert.equal((await ref.get()).get("status"), "approved");
+  } finally { await adminDb.collection("leads").doc(leadId).update({ email: "contato@qa.invalid" }); }
+});
+
+test("a provider receipt for a different customer is not projected and can reconcile the same dispatch", async () => {
+  const ref = await preparedAction("qa-payer-receipt-mismatch"), calls = emitted.length;
+  providerMode = "confirmed"; wrongReceiptCustomer = true;
+  try {
+    const first = await issueCharge(request({ ...input, approvalActionId: ref.id }), context);
+    assert.equal(first.status, 502); assert.equal((await first.json()).code, "charge_reconciliation_pending");
+    assert.equal((await ref.get()).get("status"), "execution_failed"); assert.equal(emitted.length, calls + 1);
+    wrongReceiptCustomer = false; providerMode = "receipt-visible";
+    const recovered = await issueCharge(request({ ...input, approvalActionId: ref.id, reconcileOnly: true }), context);
+    assert.equal(recovered.status, 200, await recovered.clone().text()); assert.equal(emitted.length, calls + 1);
+  } finally { wrongReceiptCustomer = false; }
+});
+
+test("removing a payer email after an uncertain dispatch does not prevent checking its existing receipt", async () => {
+  const ref = await preparedAction("qa-payer-reconcile-without-current-email"), calls = emitted.length;
+  providerMode = "lost-response";
+  assert.equal((await issueCharge(request({ ...input, approvalActionId: ref.id }), context)).status, 502);
+  await adminDb.collection("leads").doc(leadId).update({ email: "" });
+  try {
+    providerMode = "receipt-visible";
+    const response = await issueCharge(request({ ...input, approvalActionId: ref.id, reconcileOnly: true }), context);
+    assert.equal(response.status, 200, await response.clone().text()); assert.equal(emitted.length, calls + 1);
+  } finally { await adminDb.collection("leads").doc(leadId).update({ email: "contato@qa.invalid" }); }
+});
+
+test("the payer binding remains inaccessible to an authenticated client through the database API", async () => {
+  const binding = (await adminDb.collection("commercial_payer_bindings").where("tenantId", "==", tenantId).get()).docs[0];
+  assert.ok(binding);
+  const url = `http://127.0.0.1:8080/v1/projects/demo-altum-qa-lab/databases/(default)/documents/commercial_payer_bindings/${binding.id}`;
+  assert.equal((await fetch(url, { headers: { authorization: `Bearer ${managerToken}` } })).status, 403);
+  assert.equal((await fetch(url, { method: "PATCH", headers: { authorization: `Bearer ${managerToken}`, "content-type": "application/json" },
+    body: JSON.stringify({ fields: { tenantId: { stringValue: tenantId }, customerId: { stringValue: "customer_replaced" } } }) })).status, 403);
 });

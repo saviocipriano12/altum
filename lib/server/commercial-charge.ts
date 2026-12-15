@@ -74,5 +74,5 @@ export function resolveChargeDescription(input: {
   const budgetTitle = clean(input.budgetTitle, 180);
   const customerName = clean(input.customerName, 180);
 
-  return explicitDescription || budgetTitle || `Cobranca ALTUM - ${customerName || "Cliente"}`;
+  return explicitDescription || budgetTitle || `Cobrança — ${customerName || "Cliente"}`;
 }
