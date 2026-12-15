@@ -1,0 +1,6 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "incremental": false },
+  "include": ["../next-env.d.ts", "./inbox-stage-change.test.mts", "./crm-manual-routes.emulator.mts", "./crm-manual-stage-occurrence.emulator.mts", "../app/cliente/painel/inbox/page.tsx"],
+  "exclude": ["../node_modules", "../.next", "../.qa-artifacts", "../_benchmark"]
+}

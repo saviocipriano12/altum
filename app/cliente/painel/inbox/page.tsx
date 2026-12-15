@@ -117,6 +117,8 @@ import { useInboxLiveMessages } from "@/app/cliente/painel/hooks/use-inbox-live-
 import { useClientePersonalProfile } from "@/app/cliente/painel/components/cliente-personal-profile";
 import { resolveCommercialAssigneeId } from "@/lib/commercial-record-access";
 import { useInboxVisualViewport } from "@/app/cliente/painel/hooks/use-inbox-visual-viewport";
+import { useTenantPipeline } from "@/app/cliente/painel/hooks/use-tenant-pipeline";
+import { ConversationStageControl } from "./conversation-stage-control";
 import { useInboxMediaDraft } from "@/app/cliente/painel/hooks/use-inbox-media-draft";
 import {
   CardTitle,
@@ -125,7 +127,6 @@ import {
   StateBadge,
 } from "@/app/cliente/painel/components/ui";
 import {
-  DEFAULT_PIPELINE_STAGES,
   getPipelineStageLabel,
   normalizePipelineStageId,
 } from "@/lib/pipeline";
@@ -2206,7 +2207,6 @@ export default function ClienteInboxPage() {
   const leadTaskInFlight = useRef(false);
   const leadTaskAttempts = useRef(new Map<string, LeadTaskInput & { requestId: string }>());
   const [leadTaskFeedback, setLeadTaskFeedback] = useState<LeadTaskFeedback | null>(null);
-  const [savingLeadStage, setSavingLeadStage] = useState(false);
   const [updatingTaskId, setUpdatingTaskId] = useState<string | null>(null);
   const [distributing, setDistributing] = useState(false);
   const [loadingAiSettings, setLoadingAiSettings] = useState(false);
@@ -2370,7 +2370,7 @@ export default function ClienteInboxPage() {
     tagsInput: "",
     photoUrl: "",
   });
-  const [leadStage, setLeadStage] = useState(DEFAULT_PIPELINE_STAGES[0].id);
+  const pipeline = useTenantPipeline(tenant?.tenantId, tenant?.userId, hasModule("crm"));
   const [leadTaskTitle, setLeadTaskTitle] = useState("");
   const [leadTaskDueAt, setLeadTaskDueAt] = useState("");
   const [leadTaskPriority, setLeadTaskPriority] = useState<(typeof TASK_PRIORITIES)[number]>("medium");
@@ -3130,7 +3130,6 @@ export default function ClienteInboxPage() {
             tagsInput: (payload.chat.tags || []).join(", "),
             photoUrl: payload.chat.contactPhotoUrl || "",
           });
-          setLeadStage(normalizePipelineStageId(payload.lead?.pipelineStage || payload.lead?.stage || DEFAULT_PIPELINE_STAGES[0].id));
           setDetailLoadError(null);
           return true;
         } catch {
@@ -4598,33 +4597,6 @@ export default function ClienteInboxPage() {
       setDistributing(false);
     }
   }
-  async function handleMoveLeadStage(nextStage?: string) {
-    if (!tenant?.tenantId || !detail?.lead?.id || !canOperate) return;
-    const stageToSave = nextStage || leadStage;
-    if (nextStage) setLeadStage(nextStage);
-
-    setSavingLeadStage(true);
-    setError(null);
-    try {
-      const res = await authedFetch(`/api/tenant/${tenant.tenantId}/leads/${detail.lead.id}/stage`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stage: stageToSave }),
-      });
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
-        setError(payload.error || "Falha ao atualizar etapa do contato.");
-        return;
-      }
-
-      await refreshSelected(false);
-    } catch {
-      setError("Falha ao atualizar etapa do contato.");
-    } finally {
-      setSavingLeadStage(false);
-    }
-  }
-
   async function handleQuickFollowUp(preset: "today" | "tomorrow" | "three_days") {
     if (!activeLead) return;
     const due = new Date(preset === "today" ? Date.now() + 3 * 60 * 60 * 1000 : Date.now());
@@ -4971,7 +4943,7 @@ export default function ClienteInboxPage() {
                     <ConversationChannelBadge channel={activeLead.channel || channelIdentity.channel} />
                     <StateBadge
                       label={getPipelineStageLabel(
-                        normalizePipelineStageId(activeLead.pipelineStage || activeLead.stage || "captado")
+                        normalizePipelineStageId(activeLead.pipelineStage || activeLead.stage || "captado"), pipeline.stages
                       )}
                       tone="info"
                     />
@@ -5243,12 +5215,15 @@ export default function ClienteInboxPage() {
               </Link>
               <button
                 type="button"
-                onClick={() => void handleMoveLeadStage()}
-                disabled={!canOperate || savingLeadStage}
+                onClick={() => {
+                  setShowDetailsDrawer(true);
+                  window.requestAnimationFrame(() => conversationContextRef.current?.querySelector<HTMLElement>("[data-inbox-stage-control]")?.focus());
+                }}
+                disabled={!canOperate || !hasModule("crm") || (!hasCapability("edit_leads") && !hasCapability("manage_pipeline"))}
                 className="inline-flex items-center justify-between gap-2 rounded-[18px] border border-[var(--cliente-border)] bg-[var(--cliente-surface-muted)] px-3 py-3 text-sm font-semibold text-[var(--cliente-card-text)] transition hover:border-[var(--cliente-border-strong)] hover:bg-[var(--cliente-panel-soft)] disabled:opacity-50"
               >
                 <span>Mover etapa</span>
-                {savingLeadStage ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderKanban className="h-4 w-4" />}
+                <FolderKanban className="h-4 w-4" />
               </button>
               <button
                 type="button"
@@ -5790,7 +5765,7 @@ export default function ClienteInboxPage() {
     .sort((first, second) => (toDate(first.dueAt)?.getTime() ?? Number.MAX_SAFE_INTEGER) -
       (toDate(second.dueAt)?.getTime() ?? Number.MAX_SAFE_INTEGER));
   const isCommerceTenant = hasModule("commerce");
-  const activeStageId = normalizePipelineStageId(activeLead?.pipelineStage || activeLead?.stage || leadStage || "captado");
+  const activeStageId = normalizePipelineStageId(activeLead?.pipelineStage || activeLead?.stage || "captado");
   const aiBriefText = activeLead?.aiLeadSummary || commercialDossier?.sellerBrief || "";
   const currentInboxHandoff = inboxHandoff?.tenantId === tenant?.tenantId && inboxHandoff?.chatId === selectedChatId ? inboxHandoff : null;
   const handoffVisible = !preparingConversation && Boolean(selectedChatId) && activeChat?.id === selectedChatId && !activeChat?.isGroup &&
@@ -5931,14 +5906,11 @@ export default function ClienteInboxPage() {
         <p className="mt-1.5 font-semibold" aria-live="polite" aria-atomic="true">{activeLead ? activeLead.opportunityTitle || "Negociação deste cliente" : "Sem oportunidade vinculada"}</p>
         {activeLead ? <>
           <dl><div><dt>Valor</dt><dd>{activeLead.potentialValue == null ? "Não informado" : formatMoney(activeLead.potentialValue)}</dd></div></dl>
-          <label>
-            Etapa do funil
-            <select value={activeStageId} disabled={!canOperate || savingLeadStage} onChange={event => void handleMoveLeadStage(event.target.value)}>
-              {DEFAULT_PIPELINE_STAGES.map(stage => (
-                <option key={stage.id} value={stage.id}>{stage.label}</option>
-              ))}
-            </select>
-          </label>
+          {tenant?.tenantId && <ConversationStageControl key={JSON.stringify([arrivalScope, activeLead.id])}
+            tenantId={tenant.tenantId} leadId={activeLead.id} currentStage={activeStageId} stages={pipeline.stages}
+            loading={pipeline.loading} error={pipeline.error} ready={pipeline.ready}
+            canMove={canOperate && hasModule("crm") && (hasCapability("edit_leads") || hasCapability("manage_pipeline"))}
+            onReload={pipeline.refresh} onChanged={async () => { await refreshSelected(false); }} />}
           {tenant?.tenantId && (activeAiEvidence.length > 0 || canEditConversationQualification) ? (
             <details key={JSON.stringify([arrivalScope, activeLead.id])} className="mt-3 border-t border-[var(--cliente-border)]">
               <summary className="min-h-11 py-3">{hasModule("crm") ? "Qualificação no CRM" : "Qualificação"}</summary>

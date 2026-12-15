@@ -19,7 +19,7 @@ globalThis.fetch = (url, init) => {
 };
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const collection of ["leads", "pipeline", "tenant_users", "users", "jobs", "automations", "lead_tasks", "lead_notes", "tenant_usage_monthly", "tenant_entitlements", "chats", "tenant_channels", "chat_state", "chat_outbound_jobs", "chat_outbound_locks", "messages", "ai_logs"]) {
+  for (const collection of ["tenants", "leads", "pipeline", "tenant_users", "users", "jobs", "automations", "lead_tasks", "lead_notes", "tenant_usage_monthly", "tenant_entitlements", "chats", "tenant_channels", "chat_state", "chat_outbound_jobs", "chat_outbound_locks", "messages", "ai_logs"]) {
     const docs = await adminDb.collection(collection).where("tenantId", "==", tenantId).get();
     for (const doc of docs.docs) { assert.equal(doc.data().tenantId, tenantId); await adminDb.recursiveDelete(doc.ref); }
   }
@@ -27,9 +27,10 @@ after(async () => {
 });
 async function fixture(name: string) {
   const leadId = `${tenantId}_${name}`, lead = adminDb.collection("leads").doc(leadId);
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, name: "Empresa fictícia QA", status: "active", billingStatus: "active" });
   await adminDb.collection("tenant_users").doc(`${tenantId}_${actorId}`).set({ tenantId, userId: actorId, role: "client_agent", status: "active", capabilities: ["edit_leads", "manage_pipeline"] });
   await adminDb.collection("users").doc(actorId).set({ tenantId, status: "active", role: "client_agent" });
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [
     { id: "captado", label: "Entrada", position: 0 }, { id: "provador", label: "Escolha Shopify", position: 1 },
     { id: "reserva", label: "Separado pelo vendedor", position: 2 },
@@ -138,7 +139,7 @@ test("profile-only updates and saving the same stage do not invent stage automat
   assert.equal((await adminDb.collection("jobs").where("tenantId", "==", tenantId).where("leadId", "==", input.leadId).get()).size, 0);
 });
 
-for (const revoked of ["event", "pipeline", "membership", "capability", "assignment", "decision", "module"] as const) {
+for (const revoked of ["event", "pipeline", "membership", "capability", "assignment", "decision", "module", "billing"] as const) {
   test(`manual automation revalidates ${revoked} before effects and preserves the current human record`, async () => {
     const input = await fixture(`revoked-${revoked}`); await commitManualLeadPatch(input);
     const root = await rootFor(input.leadId), row = (await root.get()).data()!;
@@ -148,7 +149,10 @@ for (const revoked of ["event", "pipeline", "membership", "capability", "assignm
     if (revoked === "capability") await adminDb.collection("tenant_users").doc(`${tenantId}_${actorId}`).update({ capabilities: [] });
     if (revoked === "assignment") await input.lead.update({ ownerId: `${actorId}_other` });
     if (revoked === "decision") await input.lead.update({ "crmFieldOwnership.pipelineStage.transitionId": "qa-new-human-decision" });
-    if (revoked === "module") await adminDb.collection("tenant_entitlements").doc(tenantId).update({ "modules.crm": false });
+    // Automation includes CRM in the product dependency contract. Revoke both
+    // to model removal of CRM instead of an inconsistent entitlement document.
+    if (revoked === "module") await adminDb.collection("tenant_entitlements").doc(tenantId).update({ "modules.crm": false, "modules.automation": false });
+    if (revoked === "billing") await adminDb.collection("tenants").doc(tenantId).update({ billingStatus: "blocked" });
     const before = await input.lead.get();
     await processManualStageTransition(root.id, tenantId);
     assert.equal((await root.get()).data()?.status, "reconciliation_required");
@@ -156,6 +160,19 @@ for (const revoked of ["event", "pipeline", "membership", "capability", "assignm
     assert.ok((await input.lead.get()).updateTime!.isEqual(before.updateTime!));
   });
 }
+
+test("automation disabled before admission is skipped and enabling it later does not replay the old stage", async () => {
+  const input = await fixture("automation-module-off"); await commitManualLeadPatch(input);
+  const root = await rootFor(input.leadId), before = await input.lead.get();
+  await adminDb.collection("tenant_entitlements").doc(tenantId).update({ "modules.automation": false });
+  await processManualStageTransition(root.id, tenantId);
+  assert.equal((await root.get()).data()?.status, "done", "The optional module deliberately skips admission without effects");
+  assert.equal((await tasksFor(input.leadId)).size, 0);
+  assert.ok((await input.lead.get()).updateTime!.isEqual(before.updateTime!));
+  await adminDb.collection("tenant_entitlements").doc(tenantId).update({ "modules.automation": true });
+  assert.equal((await processManualStageTransition(root.id, tenantId)).processed, false);
+  assert.equal((await tasksFor(input.leadId)).size, 0);
+});
 
 test("manual preclaim storage failures preserve the occurrence and isolate it from the rest of the batch", async () => {
   const first = await fixture("storage-failure"); await commitManualLeadPatch(first);

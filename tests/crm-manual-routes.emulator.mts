@@ -8,6 +8,7 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBL
 const { adminDb, adminAuth } = await import("../app/lib/server/firebase-admin.ts");
 const { POST: moveStage } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/stage/route.ts");
 const { GET: readLead, PATCH: editLead } = await import("../app/api/tenant/[tenantId]/leads/[leadId]/route.ts");
+const { GET: readPipeline } = await import("../app/api/tenant/[tenantId]/pipeline/route.ts");
 const tenantId = `qa_crm_route_${Date.now()}_${randomUUID().slice(0, 8)}`, otherTenantId = `${tenantId}_other`, uid = `${tenantId}_agent`;
 const originalFetch = globalThis.fetch;
 let token: string;
@@ -97,6 +98,36 @@ test("a move confirmed against a previous stage returns the current stage withou
   assert.equal(payload.stage, "provador");
   const afterMove = await ref.get();
   assert.ok(afterMove.updateTime!.isEqual(beforeMove.updateTime!));
+  assert.equal((await ref.collection("events").get()).size, 0);
+});
+
+test("the seller reads the full configured funnel without a lead sample and can move to its custom stage", async () => {
+  const response = await readPipeline(new Request("http://127.0.0.1/qa-crm?view=stages", { headers: { authorization: `Bearer ${token}` } }),
+    { params: Promise.resolve({ tenantId }) });
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.deepEqual(payload.stages.map((stage: { id: string; label: string }) => [stage.id, stage.label]), [
+    ["captado", "Entrada"], ["provador", "Escolhendo pecas"], ["reserva", "Separacao humana"],
+  ]);
+  assert.equal(payload.columns, undefined, "Configuration should not require downloading commercial records");
+  const input = await fixture("custom-funnel-inbox", uid);
+  const moved = await moveStage(request({ expectedStage: "captado", stage: "provador" }), input);
+  assert.equal(moved.status, 200, await moved.clone().text());
+  const afterMove = await adminDb.collection("leads").doc(input.leadId).get();
+  assert.equal(afterMove.get("pipelineStage"), "provador");
+  const delayedRetry = await moveStage(request({ expectedStage: "captado", stage: "provador" }), input);
+  assert.equal(delayedRetry.status, 409, "A lost acknowledgement must not repeat the original change");
+  assert.equal((await delayedRetry.json()).code, "lead_stage_changed");
+  assert.ok((await adminDb.collection("leads").doc(input.leadId).get()).updateTime!.isEqual(afterMove.updateTime!));
+});
+
+test("a destination removed from the configured funnel is rejected without changing the opportunity", async () => {
+  const input = await fixture("removed-stage-inbox", uid), ref = adminDb.collection("leads").doc(input.leadId);
+  const beforeMove = await ref.get();
+  const response = await moveStage(request({ expectedStage: "captado", stage: "etapa_removida" }), input);
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).code, "invalid_pipeline_stage");
+  assert.ok((await ref.get()).updateTime!.isEqual(beforeMove.updateTime!));
   assert.equal((await ref.collection("events").get()).size, 0);
 });
 
