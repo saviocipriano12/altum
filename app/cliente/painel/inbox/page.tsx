@@ -17,6 +17,7 @@ import { MessageDeliveryStatus } from "./message-delivery-status";
 import channelStyles from "./conversation-channel-theme.module.css";
 import styles from "./conversations.module.css";
 import { ReplySuggestion } from "./reply-suggestion";
+import { InboxQueueFilters } from "./inbox-queue-filters";
 import ScheduledFollowUp from "./scheduled-follow-up";
 import CustomerCallbackReview from "./customer-callback-review";
 import { clientLoginHref } from "@/lib/client-access";
@@ -6262,24 +6263,74 @@ export default function ClienteInboxPage() {
     </div>
   ) : null;
 
-  return (
-    <div className={`inbox-refined client-daily-page space-y-3 ${styles.surface}`}>
-      {aiExecutionDialog?.scope === aiScope && canManageAi ? <AiSuspensionDialog key={aiExecutionDialog.id}
-        mode={aiExecutionDialog.mode} busy={updatingGlobalAi} error={aiExecutionError?.message ?? null}
-        blockers={aiExecutionError?.blockers ?? []} onDismiss={() => setAiExecutionDialog(null)}
-        onConfirm={handleCommercialExecution} /> : null}
-      {connectTarget && connectTarget.scope === activeChannelsScope && tenant?.tenantId && tenant?.userId ? (
-        <InboxConnectDialog key={activeChannelsScope} tenantId={tenant.tenantId} userId={tenant.userId}
-          channels={channelsScope === activeChannelsScope ? tenantChannels : []}
-          channelsLoading={channelsState === "loading"}
-          managedQrAvailable={channelsScope === activeChannelsScope && managedQrAvailable}
-          whatsAppAllowed={whatsAppAllowed}
-          canManageChannels={canManageChannels} canManagePersonalChannel={canManagePersonalChannel}
-          initialChannelId={connectTarget.channelId} chatId={connectTarget.chatId}
-          onClose={() => setConnectTarget(null)} onConnected={loadTenantChannels} />
-      ) : null}
+  const queueUtilities = <>
+    <section aria-label="Ações da fila" className={styles.queueUtilityActions}>
+                {selectionMode && selectedVisibleChatIds.length ? (
+                  <button
+                    type="button"
+                    onClick={() => void deleteChats(selectedVisibleChatIds)}
+                    disabled={deletingChats}
+                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-rose-600 px-3 text-xs font-bold text-white disabled:opacity-60"
+                    aria-label="Apagar conversas selecionadas"
+                  >
+                    {deletingChats ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                    {selectedVisibleChatIds.length}
+                  </button>
+                ) : null}
+                {canOperate ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectionMode((current) => !current);
+                      setSelectedChatIds([]);
+                      setShowAdvancedFilters(false);
+                    }}
+                    className={styles.secondaryButton}
+                  >
+                    {selectionMode ? "Cancelar" : "Selecionar"}
+                  </button>
+                ) : null}
+                {commercialExecution?.status === "suspended" ? (
+                  <span role="status" className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold">
+                    <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" /> IA pausada
+                  </span>
+                ) : null}
+                {canManageAi && allowAdvanced && showAdvancedFilters && commercialExecution?.status === "suspended" ? (
+                  <button type="button" onClick={() => void handleToggleGlobalAiResponses()}
+                    disabled={updatingGlobalAi || loadingAiSettings}
+                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#ede9fe] px-3 text-xs font-bold text-[#6d28d9] hover:brightness-95 disabled:opacity-55">
+                    <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" /> Reativar IA
+                  </button>
+                ) : null}
+                {canManageAi && allowAdvanced && showAdvancedFilters && currentAiSettings && commercialExecution?.status !== "suspended" ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleGlobalAiResponses()}
+                    disabled={updatingGlobalAi || loadingAiSettings || Boolean(commercialExecution && !commercialExecution.certificateId)}
+                    className={cn(
+                      "h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-bold transition disabled:opacity-55",
+                      commercialExecution ? "inline-flex" : "hidden sm:inline-flex",
+                      !commercialExecution && globalAiResponsePaused
+                        ? "bg-[#d9fdd3] text-[#147d45] hover:brightness-95"
+                        : "bg-[#ede9fe] text-[#6d28d9] hover:brightness-95"
+                    )}
+                    aria-label={!commercialExecution && globalAiResponsePaused ? (aiTestChatIds !== null ? "Retomar IA somente no teste restrito" : "Retomar IA em todas as conversas") : "Pausar IA em todas as conversas"}
+                    title={!commercialExecution && globalAiResponsePaused ? "Retomar respostas automáticas" : "Pausar respostas automáticas"}
+                  >
+                    {updatingGlobalAi || loadingAiSettings ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : !commercialExecution && globalAiResponsePaused ? (
+                      <PlayCircle className="h-3.5 w-3.5" />
+                    ) : (
+                      <PauseCircle className="h-3.5 w-3.5" />
+                    )}
+                    <span className="hidden min-[360px]:inline">{!commercialExecution && globalAiResponsePaused ? "Retomar IA" : "Pausar IA"}</span>
+                    <span className="min-[360px]:hidden">IA</span>
+                  </button>
+                ) : null}
+    </section>
       <details className={styles.tools}><summary>Opções da operação</summary>
-      <div className="hidden xl:block">
+      <div>
         <InboxHero
           title={canViewTeamRecords ? "Operação de conversas" : "Minha carteira de conversas"}
           subtitle={canViewTeamRecords
@@ -6341,6 +6392,25 @@ export default function ClienteInboxPage() {
         />
       </div>
       </details>
+  </>;
+
+  return (
+    <div className={`inbox-refined client-daily-page space-y-3 ${styles.surface}`}>
+      {aiExecutionDialog?.scope === aiScope && canManageAi ? <AiSuspensionDialog key={aiExecutionDialog.id}
+        mode={aiExecutionDialog.mode} busy={updatingGlobalAi} error={aiExecutionError?.message ?? null}
+        blockers={aiExecutionError?.blockers ?? []} onDismiss={() => setAiExecutionDialog(null)}
+        onConfirm={handleCommercialExecution} /> : null}
+      {connectTarget && connectTarget.scope === activeChannelsScope && tenant?.tenantId && tenant?.userId ? (
+        <InboxConnectDialog key={activeChannelsScope} tenantId={tenant.tenantId} userId={tenant.userId}
+          channels={channelsScope === activeChannelsScope ? tenantChannels : []}
+          channelsLoading={channelsState === "loading"}
+          managedQrAvailable={channelsScope === activeChannelsScope && managedQrAvailable}
+          whatsAppAllowed={whatsAppAllowed}
+          canManageChannels={canManageChannels} canManagePersonalChannel={canManagePersonalChannel}
+          initialChannelId={connectTarget.channelId} chatId={connectTarget.chatId}
+          onClose={() => setConnectTarget(null)} onConnected={loadTenantChannels} />
+      ) : null}
+
 
       {tenant?.tenantId && canViewTeamRecords && queueOpened ? <CommercialOperationInbox key={`${tenant.tenantId}:${tenant.userId}`} tenantId={tenant.tenantId}
         userId={tenant.userId} canOperate={canOperate} /> : null}
@@ -6432,75 +6502,14 @@ export default function ClienteInboxPage() {
               <div className={styles.railOptions}>
                 <div className="lg:hidden"><ClienteHelp compact /></div>
                 {canConnectChannel && <button type="button" className={styles.iconButton} aria-label="Conectar canais" title="Conectar canais" onClick={() => openConnectDialog()}><Plus className="h-4 w-4" /></button>}
-                {selectionMode && selectedVisibleChatIds.length ? (
-                  <button
-                    type="button"
-                    onClick={() => void deleteChats(selectedVisibleChatIds)}
-                    disabled={deletingChats}
-                    className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full bg-rose-600 px-3 text-xs font-bold text-white disabled:opacity-60"
-                    aria-label="Apagar conversas selecionadas"
-                  >
-                    {deletingChats ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
-                    {selectedVisibleChatIds.length}
-                  </button>
-                ) : null}
-                {canOperate ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectionMode((current) => !current);
-                      setSelectedChatIds([]);
-                    }}
-                    className={cn("h-10 items-center justify-center rounded-full px-3 text-xs font-bold text-[var(--cliente-card-text-soft)]", showAdvancedFilters || selectionMode ? "inline-flex" : "hidden")}
-                  >
-                    {selectionMode ? "Cancelar" : "Selecionar"}
-                  </button>
-                ) : null}
-                {commercialExecution?.status === "suspended" ? (
-                  <span role="status" className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cliente-surface-muted)] px-3 py-2 text-xs font-semibold">
-                    <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" /> IA pausada
-                  </span>
-                ) : null}
-                {canManageAi && allowAdvanced && showAdvancedFilters && commercialExecution?.status === "suspended" ? (
-                  <button type="button" onClick={() => void handleToggleGlobalAiResponses()}
-                    disabled={updatingGlobalAi || loadingAiSettings}
-                    className="inline-flex h-10 items-center gap-1.5 rounded-full bg-[#ede9fe] px-3 text-xs font-bold text-[#6d28d9] hover:brightness-95 disabled:opacity-55">
-                    <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" /> Reativar IA
-                  </button>
-                ) : null}
-                {canManageAi && allowAdvanced && showAdvancedFilters && currentAiSettings && commercialExecution?.status !== "suspended" ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleGlobalAiResponses()}
-                    disabled={updatingGlobalAi || loadingAiSettings || Boolean(commercialExecution && !commercialExecution.certificateId)}
-                    className={cn(
-                      "h-10 items-center justify-center gap-1.5 rounded-full px-3 text-xs font-bold transition disabled:opacity-55",
-                      commercialExecution ? "inline-flex" : "hidden sm:inline-flex",
-                      !commercialExecution && globalAiResponsePaused
-                        ? "bg-[#d9fdd3] text-[#147d45] hover:brightness-95"
-                        : "bg-[#ede9fe] text-[#6d28d9] hover:brightness-95"
-                    )}
-                    aria-label={!commercialExecution && globalAiResponsePaused ? (aiTestChatIds !== null ? "Retomar IA somente no teste restrito" : "Retomar IA em todas as conversas") : "Pausar IA em todas as conversas"}
-                    title={!commercialExecution && globalAiResponsePaused ? "Retomar respostas automáticas" : "Pausar respostas automáticas"}
-                  >
-                    {updatingGlobalAi || loadingAiSettings ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : !commercialExecution && globalAiResponsePaused ? (
-                      <PlayCircle className="h-3.5 w-3.5" />
-                    ) : (
-                      <PauseCircle className="h-3.5 w-3.5" />
-                    )}
-                    <span className="hidden min-[360px]:inline">{!commercialExecution && globalAiResponsePaused ? "Retomar IA" : "Pausar IA"}</span>
-                    <span className="min-[360px]:hidden">IA</span>
-                  </button>
-                ) : null}
                 <button
                   type="button"
                   onClick={() => setShowAdvancedFilters((current) => !current)}
                   className={`relative ${styles.iconButton}`}
                   aria-label={showAdvancedFilters ? "Ocultar filtros" : "Mostrar filtros"}
+                  aria-haspopup="dialog"
                   aria-expanded={showAdvancedFilters}
-                  aria-description={activeFilterCount ? `${activeFilterCount} ${activeFilterCount === 1 ? "filtro ativo" : "filtros ativos"}` : undefined}
+                  aria-describedby={activeFilterCount ? "inbox-filter-count" : undefined}
                 >
                   <SlidersHorizontal className="h-4 w-4" />
                   {activeFilterCount ? (
@@ -6509,9 +6518,16 @@ export default function ClienteInboxPage() {
                     </span>
                   ) : null}
                 </button>
+                <span id="inbox-filter-count" className="sr-only">{activeFilterCount} {activeFilterCount === 1 ? "filtro ativo" : "filtros ativos"}</span>
               </div>
 
             </div>
+            {selectionMode && <div className={styles.queueSelectionBar}>
+              <span>{selectedVisibleChatIds.length} {selectedVisibleChatIds.length === 1 ? "conversa selecionada" : "conversas selecionadas"}</span>
+              <button type="button" className={styles.secondaryButton} onClick={() => { setSelectionMode(false); setSelectedChatIds([]); }}>Cancelar seleção</button>
+              {selectedVisibleChatIds.length > 0 && <button type="button" className={styles.secondaryButton} disabled={deletingChats}
+                onClick={() => void deleteChats(selectedVisibleChatIds)}>Mover para lixeira</button>}
+            </div>}
             {canOperate && hasModule("ai") ? (
               <Link href={handoffQueueHref(tenant?.tenantId)} className="mt-2 inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-[var(--cliente-card-text)] hover:bg-[var(--cliente-surface-hover)] focus-visible:outline-2">
                 <MessageSquare className="h-4 w-4" aria-hidden="true" /> Pedidos de atendimento
@@ -6549,14 +6565,15 @@ export default function ClienteInboxPage() {
                 )}
               </div>
 
-              <nav className={styles.queueNav} aria-label="Conversas na lista">
+              <nav className={`${styles.queueNav} ${styles.quickFilters}`} aria-label="Conversas na lista">
                 <button type="button" aria-pressed={!unreadOnly && queueFilter === "all" && assignedUserFilter === "all" && conversationTypeFilter === "all"} onClick={() => { clearConversationFilters(); }}>Todas</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "contacts" && !unreadOnly && queueFilter === "all"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("contacts"); }}>Clientes</button>
                 <button type="button" aria-pressed={queueFilter === "awaiting_reply" || queueFilter === "assigned_waiting"} onClick={() => { clearConversationFilters(); setQueueFilter("awaiting_reply"); }}>A responder</button>
                 <button type="button" aria-pressed={unreadOnly} onClick={() => { setUnreadOnly(!unreadOnly); }}>Não lidas {!waitingForChatList && unreadChats.length > 0 && <span title="Conversas carregadas com mensagens não lidas" className={styles.unreadCount}>{unreadChats.length}</span>}</button>
                 <button type="button" aria-pressed={conversationTypeFilter === "groups"} onClick={() => { clearConversationFilters(); setConversationTypeFilter("groups"); }}>Grupos</button>
               </nav>
-              {showAdvancedFilters ? (
+              <InboxQueueFilters open={showAdvancedFilters} onClose={() => setShowAdvancedFilters(false)} activeCount={activeFilterCount}
+                onClear={clearConversationFilters} utilities={queueUtilities}>
                 <div className={styles.filtersPanel}>
                   <nav className={styles.queueNav} aria-label="Filas adicionais">
                     <button type="button" aria-pressed={assignedUserFilter === tenant?.userId} onClick={() => setAssignedUserFilter(assignedUserFilter === tenant?.userId ? "all" : (tenant?.userId || "all"))}>
@@ -6579,7 +6596,8 @@ export default function ClienteInboxPage() {
                   </nav>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <select
+                    <label className={styles.filterField}>Canal
+<select
                       aria-label="Canal de atendimento"
                       value={channelFilter}
                       onChange={(event) => setChannelFilter(event.target.value)}
@@ -6591,9 +6609,10 @@ export default function ClienteInboxPage() {
                           {formatChannelLabel(channel)}
                         </option>
                       ))}
-                    </select>
+                    </select></label>
 
-                    <select
+                    <label className={styles.filterField}>Número ou conta
+<select
                       aria-label="Filtrar por número conectado"
                       value={channelInstanceFilter}
                       onChange={(event) => setChannelInstanceFilter(event.target.value)}
@@ -6603,10 +6622,11 @@ export default function ClienteInboxPage() {
                       {availableChannelInstances.map((channel) => (
                         <option key={channel.id} value={channel.id}>{channel.label}</option>
                       ))}
-                    </select>
+                    </select></label>
 
                     {canViewTeamRecords ? (
-                      <select
+                      <label className={styles.filterField}>Responsável
+<select
                         aria-label="Filtrar por responsável"
                         value={assignedUserFilter}
                         onChange={(event) => setAssignedUserFilter(event.target.value)}
@@ -6618,10 +6638,11 @@ export default function ClienteInboxPage() {
                             {assignee.name}
                           </option>
                         ))}
-                      </select>
+                      </select></label>
                     ) : null}
 
-                    <select
+                    <label className={styles.filterField}>Temperatura
+<select
                       aria-label="Filtrar por temperatura"
                       value={temperatureFilter}
                       onChange={(event) => setTemperatureFilter(event.target.value)}
@@ -6631,20 +6652,12 @@ export default function ClienteInboxPage() {
                       <option value="hot">Quentes</option>
                       <option value="warm">Mornos</option>
                       <option value="cold">Frios</option>
-                    </select>
+                    </select></label>
                   </div>
 
-                  {activeFilterCount > 0 ? (
-                    <button
-                      type="button"
-                      onClick={clearConversationFilters}
-                      className="justify-self-start text-xs font-semibold text-[var(--cliente-danger)] hover:underline"
-                    >
-                      Limpar filtros ativos ({activeFilterCount})
-                    </button>
-                  ) : null}
+
                 </div>
-              ) : null}
+              </InboxQueueFilters>
               {channelsState === "error" ? <p role="status" className="text-xs">Não foi possível verificar os canais. <button type="button" className="underline" onClick={() => void loadTenantChannels()}>Tentar novamente</button></p> : null}
               {showChannelStatus ? (
                 <div className="grid gap-1.5 rounded-lg bg-[var(--cliente-panel-soft)] p-3 text-sm text-[var(--cliente-text-muted)]">

@@ -1,4 +1,4 @@
-.launcher { position: fixed; z-index: 65; inset-inline-end: 1rem; bottom: calc(4.75rem + env(safe-area-inset-bottom)); min-height: 3rem; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; padding: .65rem .85rem; border-radius: 2rem; background: var(--cliente-primary); color: var(--cliente-on-primary); box-shadow: 0 4px 18px #0002; font-size: .875rem; font-weight: 600; }
+.launcher { position: fixed; z-index: 65; inset-inline-end: 1rem; bottom: max(calc(4.75rem + env(safe-area-inset-bottom)), var(--support-composer-offset, 0px)); min-height: 3rem; display: inline-flex; align-items: center; justify-content: center; gap: .5rem; padding: .65rem .85rem; border-radius: 2rem; background: var(--cliente-primary); color: var(--cliente-on-primary); box-shadow: 0 4px 18px #0002; font-size: .875rem; font-weight: 600; }
 .dialog { position: fixed; z-index: 70; inset: auto 1rem 1rem auto; margin: 0; padding: 0; width: min(27rem, calc(100vw - 2rem)); height: min(42rem, calc(100dvh - 2rem)); max-width: none; max-height: none; border: 1px solid var(--cliente-border); border-radius: 1rem; color: var(--cliente-card-text); background: var(--cliente-card); box-shadow: 0 8px 40px #0003; overflow: hidden; }
 .dialog[open] { display: grid; grid-template-rows: auto minmax(0,1fr) auto; }
 .dialog::backdrop { background: #0003; }
@@ -11,7 +11,7 @@
 .footer a { display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: underline; text-underline-offset: .15em; }
 .loading { padding: 1rem; font-size: .875rem; }
 .launcher:focus-visible,.dialog :is(a,button):focus-visible { outline: 2px solid var(--cliente-primary); outline-offset: 3px; }
-@media (min-width: 1024px) { .launcher { bottom: 1rem; } }
+@media (min-width: 1024px) { .launcher { bottom: max(1rem, var(--support-composer-offset, 0px)); } }
 @media (max-width: 1279px) { :global(body:has(textarea:focus,input:focus)) .launcher { visibility: hidden; } }
 @media (max-width: 639px) {
   .launcher { padding: .75rem; width: 3rem; }

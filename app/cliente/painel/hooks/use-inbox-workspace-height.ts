@@ -12,7 +12,7 @@ export function useInboxWorkspaceHeight(ref: RefObject<HTMLElement | null>) {
       // Mobile uses the existing full-screen thread; do not apply desktop sizing.
       if (window.innerWidth < 1280) { setHeight(null); return; }
       const top = element.getBoundingClientRect().top;
-      const available = Math.max(0, Math.floor(window.innerHeight - top - 16));
+      const available = Math.max(0, Math.floor(window.innerHeight - top));
       setHeight((current) => current === available ? current : available);
     };
     update();

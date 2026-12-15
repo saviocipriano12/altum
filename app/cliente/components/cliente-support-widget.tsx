@@ -8,6 +8,7 @@ import { ArrowUpRight, MessageCircle, X } from "lucide-react";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
 import { CLIENT_SUPPORT_PATH, supportRequestHistoryHref } from "@/lib/client-support";
 import { clientGuideHref } from "@/lib/client-guides";
+import { observeSupportLauncherPosition } from "@/lib/client-support-position";
 import styles from "./cliente-support-widget.module.css";
 
 const Conversation = dynamic(() => import("@/app/cliente/painel/suporte/support-workspace").then(module => module.FloatingSupportConversation), {
@@ -24,6 +25,10 @@ export function ClienteSupportWidget() {
   const [open, setOpen] = useState(false);
   const title = useId();
   const scope = JSON.stringify([tenant?.tenantId, tenant?.userId]);
+
+  useEffect(() => {
+    if (pathname?.startsWith("/cliente/painel/inbox") && launcher.current) return observeSupportLauncherPosition(launcher.current);
+  }, [pathname, scope]);
 
   useEffect(() => {
     dialog.current?.close();

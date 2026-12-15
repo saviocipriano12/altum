@@ -114,7 +114,7 @@ function ClientAppShell({ children }: { children: React.ReactNode }) {
   const clientArea = isInboxSurface ? "inbox" : isAssistantSurface ? "assistant" : "daily";
 
   const mainPaddingClass = isInboxSurface
-    ? "px-0 pb-0 pt-0 lg:px-4 lg:pb-3 lg:pt-[60px]"
+    ? "px-0 pb-0 pt-0 lg:pt-12"
     : compact
       ? "px-3 pb-[calc(env(safe-area-inset-bottom)+5rem)] pt-[calc(env(safe-area-inset-top)+3.75rem)] sm:px-5 lg:px-6 lg:pb-8 lg:pt-[64px]"
       : "px-3.5 pb-[calc(env(safe-area-inset-bottom)+5.25rem)] pt-[calc(env(safe-area-inset-top)+3.75rem)] sm:px-5 lg:px-7 lg:pb-10 lg:pt-[68px]";
