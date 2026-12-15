@@ -20,6 +20,13 @@ const INTERNAL_INSTRUCTION = /^(?:[-#*]|assistente|sistema|instrucoes?|politica|
 const UNCONFIRMED_DETAIL = "A equipe precisa confirmar esse detalhe.";
 const UNCONFIRMED_ANSWER = "Ainda não tenho essa informação confirmada. Você pode pedir para falar com uma pessoa da equipe por aqui.";
 
+function confirmsDeviceUse(sentence: string, question: string) {
+  if (!/\b(?:funciona|disponivel|compativel|suporta|permite|possivel responder|pode ser usado)\b/.test(sentence) ||
+      /\b(?:demonstracao|testar|ver se|talvez|a confirmar|precisa confirmar|mas|porem|exceto)\b/.test(sentence)) return false;
+  const devices = [/\bcelular\b/, /\b(?:computador|desktop|notebook)\b/].filter(device => device.test(question));
+  return devices.length > 0 && devices.every(device => device.test(sentence));
+}
+
 function knowledgeQuestion(inboundText: string) {
   const buyerSentences = splitConversationSentences(inboundText);
   const specificQuestion = buyerSentences.findLast(sentence => sentence.endsWith("?") ||
@@ -59,7 +66,9 @@ export function buildKnowledgeQuestionReply(inboundText: string, docs: readonly 
       const sentenceWords = topicWords(sentence);
       const hits = [...words].filter(word => sentenceWords.has(word));
       const sharedInbox = CHANNEL_INBOX.test(question) && CHANNEL_INBOX.test(normalized);
-      const coversDetail = !detail || normalized.includes(detail);
+      const coversDetail = !detail || (detail.includes("celular")
+        ? confirmsDeviceUse(normalized, question)
+        : normalized.includes(detail));
       // A demo reference alone cannot establish that a particular device or setup is supported.
       if (detail?.includes("celular") && !/\bcelular\b/.test(normalized)) continue;
       if (hits.length === 0 && !sharedInbox) continue;

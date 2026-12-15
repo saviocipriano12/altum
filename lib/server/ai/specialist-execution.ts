@@ -144,16 +144,39 @@ export function compileAiSpecialistExecutionContract(input: {
   };
 }
 
-function requiredToolForAction(nextAction: string): AiSpecialistToolFamily | null {
-  const value = clean(nextAction, 180).toLowerCase();
-  if (!value) return null;
-  if (/(checkout|pagamento|concluir_compra)/.test(value)) return "checkout_prepare";
-  if (/(proposta|orcamento)/.test(value)) return "proposal_prepare";
-  if (/(agendar|agenda|horario)/.test(value)) return "calendar_write";
-  if (/(atualizar_crm|registrar_lead|mover_etapa)/.test(value)) return "crm_write";
-  if (/(evidencia|print|comprovante)/.test(value)) return "request_evidence";
-  if (/(humano|handoff|encaminhar)/.test(value)) return "human_handoff";
-  return null;
+function normalizedAction(value: string, max = 180) {
+  return clean(value, max).normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/_/g, " ");
+}
+
+function isWaitingForCustomer(nextAction: string) {
+  const value = normalizedAction(nextAction).replace(/[.!?]+$/, "");
+  // A future purpose is not a request to execute a tool. Do not carry its free-form
+  // wording downstream as an action; mixed wait-and-execute requests still need authorization.
+  return /^(?:aguardar|esperar|aguardando|esperando|wait for|await)\b/.test(value) &&
+    !/[;.,+\n]|\b(?:e|depois|entao|em seguida|and|then)\s+(?:(?:vou|vamos|devo)\s+)?(?:preparar|gerar|enviar|agendar|marcar|criar|executar|atualizar|registrar|mover|encaminhar|chamar|cobrar|create|send|schedule|update|execute)\b/.test(value);
+}
+
+function requiredToolsForAction(nextAction: string): AiSpecialistToolFamily[] {
+  const value = normalizedAction(nextAction);
+  const tools: AiSpecialistToolFamily[] = [];
+  if (/(checkout|pagamento|concluir compra)/.test(value)) tools.push("checkout_prepare");
+  if (/(proposta|orcamento)/.test(value)) tools.push("proposal_prepare");
+  if (/(agend|horario)/.test(value)) tools.push("calendar_write");
+  if (/(atualizar crm|registrar lead|mover etapa)/.test(value)) tools.push("crm_write");
+  if (/(evidencia|print|comprovante)/.test(value)) tools.push("request_evidence");
+  if (/(humano|handoff|encaminh)/.test(value)) tools.push("human_handoff");
+  return tools;
+}
+
+function responseRequestedTools(text: string) {
+  return normalizedAction(text, 1800).split(/[.!?;]|\bmas\b/).flatMap(clause => {
+    const tools: AiSpecialistToolFamily[] = [];
+    for (const action of clause.matchAll(/\b(?:vou|vamos|irei|ja|estou|posso|consigo)\s+(?:(?:te|lhe)\s+)?(?:preparar|gerar|criar|enviar|agendar|marcar|executar|atualizar|registrar|mover|encaminhar|chamar|cobrar|preparei|gerei|criei|enviei|agendei|marquei|encaminhei|cobrei)\b/g)) {
+      if (/\b(?:nao|nunca|jamais)\s*$/.test(clause.slice(0, action.index))) continue;
+      tools.push(...requiredToolsForAction(clause.slice(action.index)));
+    }
+    return tools;
+  });
 }
 
 export function validateAiSpecialistOutput(input: {
@@ -177,12 +200,13 @@ export function validateAiSpecialistOutput(input: {
   const decision = (["respond", "ask_more", "handoff", "skip"].includes(rawDecision)
     ? rawDecision
     : "respond") as AiSpecialistOutputValidation["decision"];
-  const nextAction = clean(input.result.nextAction, 180) || null;
-  const requiredTool = requiredToolForAction(nextAction || "");
+  const rawNextAction = clean(input.result.nextAction, 180);
+  const waiting = isWaitingForCustomer(rawNextAction);
+  const nextAction = waiting ? "aguardar_retorno_cliente" : rawNextAction || null;
+  const requiredTools = [...new Set([...(waiting ? [] : requiredToolsForAction(rawNextAction)),
+    ...responseRequestedTools(input.result.responseText || "")])];
   const blockedReasons: string[] = [];
-  if (requiredTool && !input.contract.allowedTools.includes(requiredTool)) {
-    blockedReasons.push(`tool_not_allowed:${requiredTool}`);
-  }
+  for (const tool of requiredTools) if (!input.contract.allowedTools.includes(tool)) blockedReasons.push(`tool_not_allowed:${tool}`);
   // Limites de forma sao reparados pelo compositor final, que recebe contexto
   // de canal e memoria. Este contrato bloqueia apenas capacidade ou acao proibida.
   if (input.contract.taskKind === "human_handoff" && decision !== "handoff") {
@@ -193,6 +217,6 @@ export function validateAiSpecialistOutput(input: {
     status: blockedReasons.length ? "restricted" : "accepted",
     blockedReasons,
     decision: blockedReasons.includes("human_handoff_not_respected") ? "handoff" : decision,
-    nextAction: requiredTool && blockedReasons.length ? null : nextAction,
+    nextAction: requiredTools.length && blockedReasons.length ? null : nextAction,
   };
 }

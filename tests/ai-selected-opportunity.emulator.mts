@@ -20,7 +20,8 @@ const transport = globalThis.fetch;
 const prompts: Array<Array<{ role: string; content: string }>> = [];
 let beforeProviderResponse: (() => Promise<void>) | null = null;
 let responseOverride: string | null = null;
-afterEach(() => { beforeProviderResponse = null; responseOverride = null; });
+let nextActionOverride: string | null = null;
+afterEach(() => { beforeProviderResponse = null; responseOverride = null; nextActionOverride = null; });
 globalThis.fetch = async (request, options) => {
   const url = new URL(request instanceof Request ? request.url : String(request));
   if (["localhost", "127.0.0.1"].includes(url.hostname)) return transport(request, options);
@@ -29,7 +30,7 @@ globalThis.fetch = async (request, options) => {
   await beforeProviderResponse?.();
   return Response.json({ choices: [{ message: { content: JSON.stringify({ decision: "respond", reason: "Organizar a negociação atual", confidence: 0.94,
     responseText: responseOverride || "Vamos organizar a distribuição por vendedor e combinar os retornos da equipe. Como vocês distribuem as conversas hoje?",
-    nextAction: "qualificar_contexto_minimo", memorySummary: "A negociação atual trata da distribuição de conversas da equipe.",
+    nextAction: nextActionOverride || "qualificar_contexto_minimo", memorySummary: "A negociação atual trata da distribuição de conversas da equipe.",
   }) } }], usage: { prompt_tokens: 100, completion_tokens: 40 } });
 };
 before(async () => {
@@ -83,6 +84,22 @@ test("the selected history excludes untagged messages from before the purchase s
   const history = await readConversationThroughSource({ tenantId, chatId: f.chat.id, leadId: f.purchase.id, source: f.snapshot,
     chatBornAt: f.target.chatGeneration, conversationFence: f.fence });
   assert.deepEqual(history.map(row => row.id), [f.source.id]);
+});
+
+for (const [question, reply, action] of [
+  ["Os vendedores precisam compartilhar a minha senha?", "Não, cada vendedor tem seu próprio acesso e não precisa compartilhar senha.", "aguardar nova dúvida ou interesse para apresentar proposta"],
+  ["O histórico fica visível para qualquer vendedor?", "O histórico respeita as permissões de cada vendedor.", "aguardar interesse para apresentar proposta"],
+  ["O atendimento pode continuar com uma pessoa quando precisar?", "Sim, uma pessoa da equipe pode continuar o atendimento quando necessário.", "aguardar interesse para enviar material ou agendar conversa"],
+] as const) test(`the queued agent preserves useful access and capability guidance: ${question}`, async () => {
+  const f = await fixture(), beforeOld = await f.oldLead.get();
+  await f.source.update({ text: question }); responseOverride = reply; nextActionOverride = action;
+  const queued = await enqueueIncomingMessageJob({ tenantId, chatId: f.chat.id, messageId: f.source.id, dedupeKey: f.source.id, debounceMs: 0 });
+  assert.equal((await processAiJobNow(queued.jobId))?.ok, true);
+  const outgoing = await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", f.chat.id).where("aiGenerated", "==", true).get();
+  assert.equal(outgoing.size, 1);
+  assert.equal(outgoing.docs[0].get("text"), reply);
+  assert.notEqual((await adminDb.collection("jobs").doc(queued.jobId).get()).get("decisionReason"), "human_turn_fallback");
+  assert.ok((await f.oldLead.get()).updateTime!.isEqual(beforeOld.updateTime!));
 });
 
 for (const validSource of [true, false]) test(`queued long recall ${validSource ? "uses a buyer statement outside the prompt window" : "rejects an earlier purchase as budget evidence"}`, async () => {

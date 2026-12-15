@@ -86,6 +86,40 @@ test("saida que pede ferramenta proibida e restringida antes da execucao", () =>
   assert.equal(validation.nextAction, null);
 });
 
+test("waiting for a customer's interest is not preparation of a proposal or a calendar write", () => {
+  const contract = compileAiSpecialistExecutionContract({ supervisor: supervisor("support", "Como funciona o acesso?"),
+    roleContract: roleContract("support"), autonomyMode: "hybrid", tenantContextConfigured: true });
+  for (const nextAction of ["aguardar interesse para apresentar proposta", "aguardar nova dúvida ou interesse para apresentar proposta",
+    "aguardar interesse para enviar material ou agendar conversa", "aguardar dúvidas ou interesse para avançar.", "aguardar_pagamento_do_cliente"]) {
+    const validation = validateAiSpecialistOutput({ contract, result: { decision: "respond", responseText: "Cada vendedor tem seu próprio acesso.", nextAction } });
+    assert.equal(validation.accepted, true, nextAction);
+    assert.deepEqual(validation.blockedReasons, []);
+    assert.equal(validation.nextAction, "aguardar_retorno_cliente");
+  }
+  for (const nextAction of ["preparar_proposta_comercial", "aguardar retorno e preparar proposta", "aguardar retorno; criar checkout",
+    "aguardar retorno e em seguida criar checkout", "aguardar retorno + criar checkout", "aguardar retorno, depois, criar checkout"]) {
+    const validation = validateAiSpecialistOutput({ contract, result: { decision: "respond", responseText: "Vou preparar a operação.", nextAction } });
+    assert.equal(validation.accepted, false, nextAction);
+    assert.equal(validation.nextAction, null);
+  }
+  for (const responseText of ["Vou preparar uma proposta para você.", "Já criei o checkout de pagamento.", "Posso agendar a reunião por você?",
+    "Não vou preparar proposta, eu vou criar um checkout de pagamento.", `${"Informação sobre o acesso. ".repeat(10)}Vou preparar uma proposta para você.`]) {
+    const validation = validateAiSpecialistOutput({ contract, result: { decision: "respond", responseText, nextAction: "aguardar retorno do cliente" } });
+    assert.equal(validation.accepted, false, responseText);
+    assert.equal(validation.nextAction, null);
+  }
+});
+
+test("all tool families in a mixed instruction require permission", () => {
+  const contract = compileAiSpecialistExecutionContract({ supervisor: supervisor("closer", "Quero contratar"),
+    roleContract: roleContract("closer"), autonomyMode: "hybrid", tenantContextConfigured: true });
+  const limited = { ...contract, allowedTools: contract.allowedTools.filter(tool => tool !== "calendar_write") };
+  const validation = validateAiSpecialistOutput({ contract: limited, result: { decision: "respond", responseText: "Vou continuar.",
+    nextAction: "preparar_checkout_e_agendar_reuniao" } });
+  assert.equal(validation.accepted, false);
+  assert.deepEqual(validation.blockedReasons, ["tool_not_allowed:calendar_write"]);
+});
+
 test("falha e pedido humano caem em comportamento seguro", () => {
   const humanSupervisor = supervisor("sales", "Quero falar com um humano");
   const contract = compileAiSpecialistExecutionContract({

@@ -3,6 +3,14 @@ import test from "node:test";
 import { normalizeCommercialKnowledgeFields } from "../lib/commercial-knowledge-fields.ts";
 import { buildKnowledgePromptContext } from "../lib/server/ai/knowledge-context.ts";
 import { buildKnowledgeQuestionReply, replyToDemoContinuation } from "../lib/server/ai/knowledge-reply.ts";
+
+test("documented mobile and desktop use does not get an unconfirmed-detail warning", () => {
+  const question = "Funciona só no celular ou também no computador?";
+  const content = "Funciona no navegador do computador e do celular.";
+  assert.equal(buildKnowledgeQuestionReply(question, [{ type: "faq", content }]), content);
+  assert.match(buildKnowledgeQuestionReply(question, [{ type: "faq", content: "Funciona no navegador do celular." }]), /precisa confirmar/);
+  assert.match(buildKnowledgeQuestionReply(question, [{ type: "faq", content: "Podemos testar na demonstração se funciona no celular e no computador." }]), /precisa confirmar|Ainda não tenho/);
+});
 import { knowledgeFileExcerpt, readKnowledgeFileMetadata } from "../lib/knowledge-file.ts";
 
 const plan = [{

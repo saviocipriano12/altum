@@ -25,8 +25,11 @@ function amount(value: string) {
 
 /** Exempt only an attributed, source-verified buyer budget. A quote in the same reply still needs price evidence. */
 export function verifiedBudgetRecallWithoutAmounts(inbound: string, reply: string, observed: string | null | undefined) {
-  if (!asksForOwnBudgetInContext(inbound) || !observed) return reply;
-  const expected = amount(observed);
+  const declared = extractObservedBuyerBudget(inbound);
+  if (declared === undefined && !asksForOwnBudgetInContext(inbound)) return reply;
+  const proven = declared ?? observed;
+  if (!proven) return reply;
+  const expected = amount(proven);
   if (expected === null || /\b(?:pre[cç]o|custa|custar|cobramos|cobrado|mensalidade|desconto|parcelamos|pagar[aá]|pague)\b/i.test(reply)) return reply;
   return reply.replace(/R\$\s*\d+(?:[.,]\d+)*(?:\s*(?:mil|k)\b)?|\b\d+(?:[.,]\d+)*\s+(?:mil\s+)?reais?\b/gi, (currency, offset: number) => {
     const prefix = reply.slice(Math.max(0, offset - 90), offset);

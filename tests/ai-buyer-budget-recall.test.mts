@@ -6,6 +6,16 @@ import { findBuyerContextRecall } from "../lib/server/ai/buyer-context-recall.ts
 
 const inboundText = "Voltei depois de dois dias. Lembra quantos vendedores eu tenho, qual plano discutimos e qual orçamento eu falei?";
 const draftText = "Você tem 5 vendedores, discutimos o Plano Equipe e seu orçamento informado é de R$ 735 por mês.";
+test("a first message's declared budget does not erase a useful response about the customer's need", () => {
+  const inboundText = "Somos cinco vendedores e perdemos mensagens sem responsável. Meu limite é R$ 735 por mês. Estou só comparando.";
+  const draftText = "Para seus cinco vendedores, podemos organizar as conversas e responsáveis. Vou considerar seu orçamento de R$ 735 por mês.";
+  assert.equal(composeAiResponse({ inboundText, draftText }).text, draftText);
+  const unsupported = composeAiResponse({ inboundText, draftText: "O plano custa R$ 735 por mês e resolve tudo." });
+  assert.doesNotMatch(unsupported.text, /o plano custa/i);
+  assert.match(unsupported.text, /orçamento/);
+  const withdrawn = composeAiResponse({ inboundText: "Ainda não defini meu orçamento.", draftText, observedBuyerBudget: "735" });
+  assert.ok(withdrawn.receipt.blockedReasons.includes("unverified_price"));
+});
 test("combined recall preserves the source-verified buyer budget without granting price authority", () => {
   const result = composeAiResponse({ inboundText, draftText, observedBuyerBudget: "735" });
   assert.equal(result.text, draftText);

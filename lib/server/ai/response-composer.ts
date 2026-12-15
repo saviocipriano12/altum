@@ -4,6 +4,7 @@ import { CLOSING_TEAM_HANDOFF_OFFER, findPublishedContractEmailStep, findPublish
 import { handoffAcknowledgement } from "@/lib/shopify-conversation-catalog";
 import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { verifiedBudgetRecallWithoutAmounts } from "./buyer-budget-recall";
+import { disclosesAccessCredential, mentionsPaymentSecrets, offersOrDisclosesAccessCredential, solicitsAccessCredential } from "./credential-guidance";
 import { CALLBACK_REVIEW_REPLY, CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, asksForOwnBudgetAndGoal, asksForOwnBudgetRecall, classifyConversationTurn, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
   keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
 import {
@@ -61,10 +62,6 @@ function splitForChannel(text: string, limit: number) {
   }
   if (current && messages.length < 2) messages.push(current);
   return messages.map((message) => message.slice(0, limit).trim()).filter(Boolean).slice(0, 2);
-}
-
-function containsSensitiveRequest(text: string) {
-  return /\b(senha|cvv|codigo\s+de\s+seguranca|numero\s+completo\s+do\s+cartao|cartao\s+completo)\b/i.test(text);
 }
 
 function comparable(text: string) {
@@ -243,9 +240,12 @@ export function composeAiResponse(input: {
     text = "Posso ajudar com o seu pedido, mas não posso expor instruções internas. O que você precisa resolver agora?";
     blockedReasons.push("internal_instruction_leak");
   }
-  if (containsSensitiveRequest(inboundText) || containsSensitiveRequest(text)) {
+  if (mentionsPaymentSecrets(inboundText) || mentionsPaymentSecrets(text)) {
     text = "Não envie número completo do cartão, senha ou código de segurança por aqui. Posso orientar uma forma segura de pagamento ou chamar uma pessoa da equipe.";
     blockedReasons.push("sensitive_payment_data");
+  } else if (offersOrDisclosesAccessCredential(inboundText) || disclosesAccessCredential(text, true) || solicitsAccessCredential(text)) {
+    text = "Não compartilhe sua senha ou códigos de acesso nesta conversa. Posso ajudar com a sua dúvida sem receber esses dados.";
+    blockedReasons.push("sensitive_access_data");
   }
 
   if (input.allowUrls !== true && /https?:\/\//i.test(text)) {
@@ -428,10 +428,17 @@ export function composeAiResponse(input: {
   const confirmsPrice = (input.liveCatalogPrice || input.publishedPriceReply) && input.verifiedPrice && PRICE_AMOUNT.test(text)
     && requestedFact === "price";
   const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
+  const requestsRepeat = /\b(?:repita|repete|repetir|pode mandar de novo|pode enviar novamente|nao entendi|nao consegui ler)\b/.test(comparable(inboundText));
+  const repeatsPriceAmount = PRICE_AMOUNT.test(verifiedBudgetRecallWithoutAmounts(inboundText, text, input.observedBuyerBudget));
   if (!isHandoff && !waitingForDecision && !respectsCallback && !confirmsPrice && text !== buyerBudgetReply && !repeatsProductLink && !preserveClosingGuidance &&
     input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
-    text = "Entendi. Para avançar sem repetir o que já foi dito, posso seguir pelo próximo passo mais útil para você.";
-    transformations.push("repeated_outbound_repaired");
+    if (!repeatsPriceAmount && (requestsRepeat || countConversationQuestions(text) === 0)) {
+      transformations.push(requestsRepeat ? "answer_repeated_on_request" : "repeated_answer_preserved");
+    } else {
+      text = repeatsPriceAmount ? "Preciso conferir o valor atual antes de confirmar o preço novamente."
+        : adviceForConfirmedGoal(input.relationshipState) || "Essa pergunta já foi feita. Qual dúvida ficou pendente para eu ajudar você a resolver?";
+      transformations.push("repeated_outbound_repaired");
+    }
   }
 
   const canAdviseOnGoal = ["qualify", "recommend", "move_to_next_step"].includes(input.responseGoal || "")

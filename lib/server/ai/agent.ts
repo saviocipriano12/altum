@@ -5692,7 +5692,9 @@ export async function handleIncomingMessage(
     contract: specialistExecution,
     result: rawLlmResult,
   });
-  const llmResult = specialistOutputValidation.accepted ? rawLlmResult : null;
+  const llmResult = specialistOutputValidation.accepted && rawLlmResult
+    ? { ...rawLlmResult, nextAction: specialistOutputValidation.nextAction }
+    : null;
   const proposedCatalogSearch = catalogSearchProposal(llmResult, inboundText);
   if (!customerSetsTiming && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
     liveCatalogTurn = await lookupConversationCatalog({

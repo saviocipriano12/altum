@@ -190,6 +190,18 @@ test("resposta circular nao repete literalmente a mensagem anterior", () => {
   const result = composeAiResponse({ inboundText: "Já respondi isso.", draftText: previous, previousOutboundText: previous, channel: "whatsapp" });
   assert.notEqual(result.text, previous);
   assert.ok(result.receipt.transformations.includes("repeated_outbound_repaired"));
+  assert.doesNotMatch(result.text, /posso seguir pelo próximo passo mais útil/i);
+});
+
+test("a useful answer can be repeated on request without a vague continuation", () => {
+  const previous = "Cada vendedor tem seu próprio acesso. Não precisa compartilhar senha.";
+  const result = composeAiResponse({ inboundText: "Pode repetir? Não consegui ler.", draftText: previous, previousOutboundText: previous });
+  assert.equal(result.text, previous);
+  assert.ok(result.receipt.transformations.includes("answer_repeated_on_request"));
+  const documented = composeAiResponse({ inboundText: "E o histórico?", draftText: "O histórico respeita as permissões de cada vendedor.",
+    previousOutboundText: "O histórico respeita as permissões de cada vendedor." });
+  assert.equal(documented.text, "O histórico respeita as permissões de cada vendedor.");
+  assert.ok(documented.receipt.transformations.includes("repeated_answer_preserved"));
 });
 
 test("continuation turns an acknowledgement left by a removed question into grounded advice", () => {
