@@ -58,3 +58,25 @@ for (const { zone, day, start, tomorrow, lastTomorrow, afterTomorrow } of days) 
     }
   });
 }
+
+test("commercial cash highlights use actual gross, exclude expenses and retain the original payment day after fee updates", async () => {
+  const tenantId = "qa_report_money_" + randomUUID(), day = "2030-03-06";
+  const setting = adminDb.collection("tenant_settings").doc(tenantId);
+  const rows = [
+    { status: "pago", tipo: "Receita", valor: 125, dataPagamento: new Date(day + "T15:00:00Z"), paymentAmounts: { principal: 125, received: 112.5, net: 110.01, paidDate: day } },
+    { status: "pago", tipo: "Receita", valor: 125, dataPagamento: new Date("2030-03-05T15:00:00Z"), paymentAmounts: { principal: 125, received: 130, net: 128, paidDate: "2030-03-05" } },
+    { status: "pago", tipo: "Despesa", valor: 500, dataPagamento: new Date(day + "T15:00:00Z") },
+    { status: "pendente", tipo: "Receita", valor: 300 },
+    { status: "pendente", tipo: "Despesa", valor: 200 },
+    { status: "pago", valor: 999, contractAutoBilling: true, dataPagamento: new Date(day + "T15:00:00Z") },
+    { status: "pendente", valor: 999, paymentPurpose: "platform_billing" },
+  ];
+  const refs = rows.map((_, i) => adminDb.collection("financeiro").doc(tenantId + "_" + i));
+  try {
+    await setting.set({ tenantId, timezone: "America/Manaus" });
+    await Promise.all(rows.map((row, i) => refs[i].set({ ...row, tenantId, updatedAt: new Date(day + "T20:00:00Z") })));
+    const report = await generateDailyReport({ tenantId, dateKey: day, persist: false });
+    assert.match(JSON.stringify(report), /112,50 recebido no dia/);
+    assert.match(JSON.stringify(report), /300,00 seguem pendentes/);
+  } finally { await Promise.all([...refs.map(ref => ref.delete()), setting.delete()]); }
+});

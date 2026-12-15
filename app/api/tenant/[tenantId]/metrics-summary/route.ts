@@ -1,4 +1,5 @@
 import { readQueryPages } from "@/lib/server/query-pages";
+import { financePaymentDate, financeReceivedValue } from "@/lib/asaas-payment-amounts";
 import { NextResponse } from "next/server";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
@@ -545,8 +546,8 @@ export async function GET(
     const previousLeads = filterByWindow(leads, (item) => toDate(item.createdAt), previousStart, previousEnd);
     const currentSnapshots = filterByWindow(snapshots, (item) => parseDateRef(item.dateRef), currentStart, periodEnd);
     const previousSnapshots = filterByWindow(snapshots, (item) => parseDateRef(item.dateRef), previousStart, previousEnd);
-    const currentFinance = filterByWindow(finance, (item) => toDate(item.createdAt), currentStart, periodEnd);
-    const previousFinance = filterByWindow(finance, (item) => toDate(item.createdAt), previousStart, previousEnd);
+    const currentFinance = filterByWindow(finance, (item) => toDate(financePaymentDate(item)), currentStart, periodEnd);
+    const previousFinance = filterByWindow(finance, (item) => toDate(financePaymentDate(item)), previousStart, previousEnd);
     const currentAppointments = filterByWindow(
       appointments,
       (item) => toDate(item.startAt || item.createdAt || item.updatedAt),
@@ -577,11 +578,11 @@ export async function GET(
     const previousTraffic = aggregateTraffic(previousSnapshots);
 
     const currentPaid = currentFinance
-      .filter((item) => String(item.status || "").toLowerCase() === "pago")
-      .reduce((sum, item) => sum + toNumber(item.valor), 0);
+      .filter((item) => String(item.status || "").toLowerCase() === "pago" && String(item.tipo || "").toLowerCase() !== "despesa" && item.contractAutoBilling !== true && item.paymentPurpose !== "platform_billing")
+      .reduce((sum, item) => sum + financeReceivedValue({ valor: item.valor, status: item.status, paymentAmounts: item.paymentAmounts }), 0);
     const previousPaid = previousFinance
-      .filter((item) => String(item.status || "").toLowerCase() === "pago")
-      .reduce((sum, item) => sum + toNumber(item.valor), 0);
+      .filter((item) => String(item.status || "").toLowerCase() === "pago" && String(item.tipo || "").toLowerCase() !== "despesa" && item.contractAutoBilling !== true && item.paymentPurpose !== "platform_billing")
+      .reduce((sum, item) => sum + financeReceivedValue({ valor: item.valor, status: item.status, paymentAmounts: item.paymentAmounts }), 0);
 
     const wonLeads = currentLeads.filter((item) => normalizePipelineStageId(item.pipelineStage || item.stage) === "ganho").length;
     const previousWonLeads = previousLeads.filter((item) => normalizePipelineStageId(item.pipelineStage || item.stage) === "ganho").length;

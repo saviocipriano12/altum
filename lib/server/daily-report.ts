@@ -1,4 +1,5 @@
 import { FieldValue } from "firebase-admin/firestore";
+import { financePaymentDate, financeReceivedValue } from "@/lib/asaas-payment-amounts";
 import { createHash, randomUUID } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhoneBR } from "@/app/lib/server/phone";
@@ -284,6 +285,9 @@ export async function generateDailyReport(input: {
   tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
   const tomorrowKey = Number.isFinite(tomorrow.getTime()) ? tomorrow.toISOString().slice(0, 10) : "";
   const isOnDay = (value: unknown, day = dateKey) => {
+    // Calendar-only values already identify a day; treating them as midnight
+    // UTC shifts the bank's payment day backwards in western time zones.
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value === day;
     const date = toDate(value);
     return date !== null && Number.isFinite(date.getTime()) && companyDateKey(date) === day;
   };
@@ -349,10 +353,11 @@ export async function generateDailyReport(input: {
   });
   const openBudgetValue = openBudgets.reduce((sum, item) => sum + toNumber(item.valorTotal || item.total || item.value), 0);
   const paidRevenueToday = finance
-    .filter((item) => ["paid", "pago", "recebido"].includes(clean(item.status, 40).toLowerCase()) && isOnDay(item.updatedAt || item.paidAt))
-    .reduce((sum, item) => sum + toNumber(item.valor || item.value), 0);
+    .filter((item) => ["paid", "pago", "recebido"].includes(clean(item.status, 40).toLowerCase()) && clean(item.tipo, 40).toLowerCase() !== "despesa" && item.contractAutoBilling !== true && item.paymentPurpose !== "platform_billing" &&
+      isOnDay(financePaymentDate(item)))
+    .reduce((sum, item) => sum + financeReceivedValue({ ...item, valor: item.valor ?? item.value }), 0);
   const pendingRevenue = finance
-    .filter((item) => ["pending", "pendente", "aberto"].includes(clean(item.status, 40).toLowerCase()))
+    .filter((item) => ["pending", "pendente", "aberto"].includes(clean(item.status, 40).toLowerCase()) && clean(item.tipo, 40).toLowerCase() !== "despesa" && item.contractAutoBilling !== true && item.paymentPurpose !== "platform_billing")
     .reduce((sum, item) => sum + toNumber(item.valor || item.value), 0);
 
   const aiLogsToday = aiLogs.filter((item) => isOnDay(item.createdAt || item.updatedAt));
