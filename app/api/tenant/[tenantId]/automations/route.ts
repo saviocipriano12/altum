@@ -5,7 +5,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, assertTenantRole, TenantAccessError } from "@/lib/server/tenant";
 import { listTenantAutomations, normalizeAutomationDoc } from "@/lib/server/automations";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
-import { saveAutomationConfiguration } from "@/lib/server/automation-configuration";
+import { automationConfigurationAttempt, saveAutomationConfiguration } from "@/lib/server/automation-configuration";
 import { InvalidPipelineStageError, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
 
 type Body = Record<string, unknown>;
@@ -39,7 +39,7 @@ export async function GET(
     assertTenantRole(membership, "client_viewer");
 
     const [items, jobsSnap] = await Promise.all([
-      listTenantAutomations(tenantId),
+      listTenantAutomations(tenantId, { withRevision: true }),
       adminDb
         .collection("jobs")
         .where("tenantId", "==", tenantId)
@@ -80,7 +80,8 @@ export async function POST(
     assertTenantCapability(membership, "manage_automations");
 
     const body = (await req.json()) as Body;
-    const docRef = adminDb.collection("automations").doc();
+    const attempt = automationConfigurationAttempt(tenantId, user.uid, body);
+    const docRef = attempt ? adminDb.collection("automations").doc(`auto_${attempt.id}`) : adminDb.collection("automations").doc();
     const normalized = normalizeAutomationDoc(
       docRef.id,
       {
@@ -98,7 +99,7 @@ export async function POST(
       return NextResponse.json({ error: "Automacao invalida. Defina nome e pelo menos uma acao." }, { status: 400 });
     }
 
-    await saveAutomationConfiguration(docRef, {
+    const result = await saveAutomationConfiguration(docRef, {
       tenantId,
       name: normalized.name,
       description: normalized.description,
@@ -111,9 +112,9 @@ export async function POST(
       updatedAt: FieldValue.serverTimestamp(),
       updatedBy: user.uid,
       updatedByName: user.name,
-    });
+    }, undefined, attempt);
 
-    return NextResponse.json({ ok: true, tenantId, automationId: docRef.id });
+    return NextResponse.json({ ok: true, tenantId, ...result });
   } catch (error) {
     if (error instanceof InvalidPipelineStageError) return NextResponse.json({ error: error.message, code: "invalid_pipeline_stage" }, { status: 400 });
     if (error instanceof TenantPipelineConfigurationError) return NextResponse.json({ error: error.message, code: "pipeline_configuration_invalid" }, { status: 409 });

@@ -5,7 +5,7 @@ import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth"
 import { assertTenantAccess, assertTenantCapability, TenantAccessError } from "@/lib/server/tenant";
 import { normalizeAutomationDoc } from "@/lib/server/automations";
 import { assertTenantModule } from "@/lib/server/tenant-entitlements";
-import { saveAutomationConfiguration } from "@/lib/server/automation-configuration";
+import { automationConfigurationAttempt, saveAutomationConfiguration } from "@/lib/server/automation-configuration";
 import { InvalidPipelineStageError, TenantPipelineConfigurationError } from "@/lib/server/crm/pipeline";
 
 type Body = Record<string, unknown>;
@@ -38,6 +38,7 @@ export async function PATCH(
 
     const { ref, data, version } = await getAutomationRef(tenantId, automationId);
     const body = (await req.json()) as Body;
+    const attempt = automationConfigurationAttempt(tenantId, user.uid, body, automationId);
     const normalized = normalizeAutomationDoc(
       automationId,
       {
@@ -54,7 +55,7 @@ export async function PATCH(
       return NextResponse.json({ error: "Automacao invalida. Defina nome e pelo menos uma acao." }, { status: 400 });
     }
 
-    await saveAutomationConfiguration(ref,
+    const result = await saveAutomationConfiguration(ref,
       {
         tenantId,
         name: normalized.name,
@@ -68,10 +69,10 @@ export async function PATCH(
         updatedBy: user.uid,
         updatedByName: user.name,
       },
-      version
+      version, attempt
     );
 
-    return NextResponse.json({ ok: true, tenantId, automationId });
+    return NextResponse.json({ ok: true, tenantId, ...result });
   } catch (error) {
     if (error instanceof InvalidPipelineStageError) return NextResponse.json({ error: error.message, code: "invalid_pipeline_stage" }, { status: 400 });
     if (error instanceof TenantPipelineConfigurationError) return NextResponse.json({ error: error.message, code: "pipeline_configuration_invalid" }, { status: 409 });

@@ -30,6 +30,7 @@ import { getBusinessProfile, type BusinessProfileId } from "@/lib/business-profi
 import type { TenantAutomationActionType } from "@/lib/server/automations";
 import { AUTOMATION_ACTION_LIMIT, automationActivation, automationFieldNumber, automationSearchText, isActiveAutomation, automationPipelineIssues, automationTemplateStageFilter } from "@/lib/client-automation-rules";
 import { fetchInboxJson } from "@/lib/inbox-request";
+import { automationAttemptRequest, finishAutomationAttempt, readAutomationAttempt, rememberAutomationAttempt, type AutomationSaveAttempt } from "@/lib/client-automation-attempt";
 import styles from "./automation-workspace.module.css";
 import { AutomationShortcuts } from "./automation-shortcuts";
 import AutomaticFollowUpSettings from "../ia/automatic-follow-up-settings";
@@ -47,6 +48,7 @@ type AutomationTrigger =
 
 type AutomationItem = {
   id: string;
+  revision?: string;
   name: string;
   description?: string;
   trigger: AutomationTrigger;
@@ -153,6 +155,7 @@ type ActionDraft = {
 
 type AutomationDraft = {
   id?: string;
+  revision?: string;
   name: string;
   description: string;
   trigger: AutomationTrigger;
@@ -336,6 +339,7 @@ function createEmptyDraft(): AutomationDraft {
 function draftFromAutomation(item: AutomationItem): AutomationDraft {
   return {
     id: item.id,
+    revision: item.revision,
     name: item.name || "",
     description: item.description || "",
     trigger: item.trigger || "lead_created",
@@ -709,6 +713,11 @@ function AutomationWorkspace() {
   const [businessProfileId, setBusinessProfileId] = useState<BusinessProfileId>("generic");
   const [editorOpen, setEditorOpen] = useState(false);
   const [draft, setDraft] = useState<AutomationDraft>(createEmptyDraft);
+  const [pendingSave, setPendingSave] = useState<AutomationSaveAttempt | null>(null);
+  const pendingSaveRef = useRef<AutomationSaveAttempt | null>(null);
+  const [attemptsReady, setAttemptsReady] = useState(false);
+  const [conflictId, setConflictId] = useState<string | null>(null);
+  const saveRequest = useRef<AbortController | null>(null);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [processingScheduled, setProcessingScheduled] = useState(false);
@@ -722,11 +731,25 @@ function AutomationWorkspace() {
   const mutation = useRef(false);
   const workspaceActive = useRef(true);
   const editorHeading = useRef<HTMLHeadingElement>(null);
+  const workspaceHeading = useRef<HTMLHeadingElement>(null);
+  const saveOpener = useRef<HTMLElement | null>(null);
+  const feedbackRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (error) feedbackRef.current?.focus(); }, [error]);
   const activity = useRef<HTMLDetailsElement>(null);
   const templates = useRef<HTMLDetailsElement>(null);
   const editorOpener = useRef<HTMLElement | null>(null);
 
   const canManage = hasCapability("manage_automations");
+  useEffect(() => {
+    if (!tenant?.tenantId || !tenant.userId) return;
+    try {
+      const previous = readAutomationAttempt(sessionStorage, { tenantId: tenant.tenantId, userId: tenant.userId });
+      pendingSaveRef.current = previous; setPendingSave(previous); setAttemptsReady(true);
+    } catch {
+      setError("Não foi possível conferir o último salvamento neste navegador. Verifique se o armazenamento do site está disponível antes de editar.");
+    }
+    return () => saveRequest.current?.abort();
+  }, [tenant?.tenantId, tenant?.userId]);
   const businessProfile = useMemo(() => getBusinessProfile(businessProfileId), [businessProfileId]);
   const pipeline = useTenantPipeline(tenant?.tenantId, tenant?.userId, hasModule("crm"));
   const getActionSummary = (action: Parameters<typeof resolveActionSummary>[0]) => resolveActionSummary(action, pipeline.stages);
@@ -896,10 +919,11 @@ function AutomationWorkspace() {
   }, [queue.deadLetter, summary.aiEnabled, summary.slaBreached, summary.waitingReplyBacklog]);
 
   function openEditor(next: AutomationDraft) {
-    if (editorOpen || mutation.current) return;
+    if (editorOpen || mutation.current || pendingSaveRef.current || !attemptsReady) return;
     editorOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setError(null);
     setNotice(null);
+    setConflictId(null);
     setDraft(next);
     setEditorOpen(true);
   }
@@ -917,90 +941,81 @@ function AutomationWorkspace() {
   }
 
   async function saveAutomation() {
-    if (!tenant?.tenantId || !canManage || mutation.current) return;
+    if (!tenant?.tenantId || !canManage || mutation.current || pendingSaveRef.current || !attemptsReady) return;
 
     const issues = getDraftIssues(draft, pipeline.stages, pipeline.ready);
     if (issues.length) {
       setError(issues[0]);
       return;
     }
-    const payload = normalizeDraft(draft);
-    mutation.current = true;
-
-    try {
-      setSaving(true);
-      setError(null);
-      setNotice(null);
-
-      const base = `/api/tenant/${encodeURIComponent(tenant.tenantId)}/automations`;
-      const url = draft.id ? `${base}/${encodeURIComponent(draft.id)}` : base;
-      const method = draft.id ? "PATCH" : "POST";
-
-      const { response: res, payload: response } = await fetchInboxJson<{ error?: string; automationId?: string }>(signal => authedFetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal,
-      }), 20_000);
-      if (!workspaceActive.current) return;
-      if (!res.ok) {
-        setError(response?.error || "Não foi possível salvar o fluxo.");
-        return;
-      }
-
-      const id = response?.automationId || draft.id;
-      if (id) setData(current => ({ ...current, automations: [{ ...payload, id }, ...(current.automations || []).filter(rule => rule.id !== id)] }));
-      closeEditor();
-      setNotice(draft.id ? "Alterações salvas." : payload.enabled ? "Fluxo criado e ativado." : "Fluxo criado em pausa.");
-      await loadData();
-    } catch {
-      if (workspaceActive.current) setError("Não foi possível confirmar o salvamento. Atualize a lista antes de tentar novamente.");
-    } finally {
-      mutation.current = false;
-      setSaving(false);
-    }
+    if (draft.id && !draft.revision) { setError("Atualize a lista e abra novamente este fluxo antes de salvar."); return; }
+    await startAttempt({ requestId: crypto.randomUUID(), ...(draft.id ? { automationId: draft.id, expectedRevision: draft.revision } : {}), payload: normalizeDraft(draft) });
   }
 
   async function patchAutomation(id: string, patch: ReturnType<typeof automationActivation>) {
-    if (!tenant?.tenantId || !canManage || mutation.current) return;
+    if (!tenant?.tenantId || !canManage || mutation.current || pendingSaveRef.current || !attemptsReady) return;
+    const current = data.automations?.find(item => item.id === id);
+    if (!current?.revision) { setError("Atualize a lista antes de alterar este fluxo."); return; }
     if (patch.enabled) {
       const rule = data.automations?.find(item => item.id === id);
       if (!rule) return;
       const issue = automationPipelineIssues({ stageIn: rule.conditions?.stageIn, actions: rule.actions }, pipeline.stages, pipeline.ready)[0];
       if (issue) { setError(issue); return; }
     }
-    mutation.current = true;
+    await startAttempt({ requestId: crypto.randomUUID(), automationId: id, expectedRevision: current.revision, payload: patch });
+  }
 
+  async function startAttempt(input: AutomationSaveAttempt) {
+    if (!tenant?.tenantId || !tenant.userId || !canManage || mutation.current || pendingSaveRef.current) return;
     try {
-      setBusyId(id);
-      setError(null);
-      setNotice(null);
+      saveOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const attempt = rememberAutomationAttempt(sessionStorage, { tenantId: tenant.tenantId, userId: tenant.userId }, input);
+      pendingSaveRef.current = attempt; setPendingSave(attempt);
+      await runAttempt(attempt);
+    } catch {
+      setError("Não foi possível preservar esta tentativa no navegador. Nenhum novo pedido foi enviado; mantenha sua edição aberta.");
+    }
+  }
 
-      const res = await authedFetch(`/api/tenant/${encodeURIComponent(tenant.tenantId)}/automations/${encodeURIComponent(id)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(patch),
-      });
-
-      const response = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) {
-        throw new Error(response.error || "Falha ao atualizar automacao.");
+  async function runAttempt(attempt: AutomationSaveAttempt) {
+    if (!tenant?.tenantId || !tenant.userId || !canManage || mutation.current) return;
+    const scope = { tenantId: tenant.tenantId, userId: tenant.userId }, controller = new AbortController();
+    saveRequest.current = controller; mutation.current = true;
+    setSaving(true); setBusyId(attempt.automationId || null); setError(null); setNotice(null);
+    try {
+      const request = automationAttemptRequest(scope, attempt);
+      const { response, payload } = await fetchInboxJson<{ error?: string; code?: string; automationId?: string; isCurrent?: boolean }>(signal => authedFetch(request.url, {
+        method: request.method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(request.body), signal: AbortSignal.any([signal, controller.signal]),
+      }), 20_000);
+      if (!workspaceActive.current || controller.signal.aborted) return;
+      if (!response.ok) {
+        if (response.status >= 400 && response.status < 500 && ![401, 403, 408, 429].includes(response.status) && payload.code !== "automation_attempt_mismatch") {
+          finishAutomationAttempt(sessionStorage, scope, attempt); pendingSaveRef.current = null; setPendingSave(null);
+          if (payload.code === "automation_changed") { setConflictId(attempt.automationId || null); await loadData(); }
+        }
+        setError(response.status >= 500 ? "A resposta não foi confirmada. Use Retomar salvamento para conferir a mesma alteração."
+          : payload.error || "Não foi possível salvar o fluxo. Confira a edição antes de continuar.");
+        return;
       }
-
-      if (!workspaceActive.current) return;
-      setData(current => ({ ...current, automations: current.automations?.map(rule => rule.id === id ? { ...rule, ...patch } : rule) }));
-      setNotice(patch.enabled ? "Fluxo ativado." : "Fluxo pausado.");
+      finishAutomationAttempt(sessionStorage, scope, attempt); pendingSaveRef.current = null; setPendingSave(null);
+      closeEditor(); setConflictId(null);
+      setNotice(payload.isCurrent === false ? "A alteração já havia sido confirmada e o fluxo mudou depois disso. Confira a lista atual."
+        : attempt.payload.name ? "Fluxo salvo." : attempt.payload.enabled ? "Fluxo ativado." : "Fluxo pausado.");
       await loadData();
-    } catch (patchError) {
-      setError(patchError instanceof Error ? patchError.message : "Falha ao atualizar automacao.");
+      window.requestAnimationFrame(() => {
+        const target = saveOpener.current?.isConnected ? saveOpener.current : editorOpener.current?.isConnected ? editorOpener.current : workspaceHeading.current;
+        target?.focus({ preventScroll: true });
+      });
+    } catch {
+      if (workspaceActive.current && !controller.signal.aborted) setError("Não foi possível confirmar a resposta. Sua tentativa foi preservada; use Retomar salvamento.");
     } finally {
       mutation.current = false;
-      setBusyId(null);
+      if (workspaceActive.current && !controller.signal.aborted) { setSaving(false); setBusyId(null); }
     }
   }
 
   async function deleteAutomation(rule: AutomationItem) {
-    if (!tenant?.tenantId || !canManage || mutation.current || !window.confirm(`Remover o fluxo “${rule.name}”?`)) return;
+    if (!tenant?.tenantId || !canManage || mutation.current || pendingSaveRef.current || !attemptsReady || !window.confirm(`Remover o fluxo “${rule.name}”?`)) return;
     const { id } = rule;
     mutation.current = true;
 
@@ -1058,14 +1073,32 @@ function AutomationWorkspace() {
 
   return (
     <div className="automacoes-refined client-daily-page space-y-4">
-      {error ? (
-        <div role="alert" className={styles.alert}>
+      {error && !pendingSave ? (
+        <div ref={feedbackRef} tabIndex={-1} role="alert" className={styles.alert}>
           {error}
+          {conflictId ? <>
+            <p className="mt-1">{editorOpen ? "Confira ou copie suas alterações antes de abrir a versão atual." : "Revise a configuração atual antes de alterar sua situação."}</p>
+            <button type="button" className="min-h-11 font-semibold underline" onClick={() => {
+              const current = data.automations?.find(rule => rule.id === conflictId);
+              if (current?.revision && current.revision !== draft.revision) {
+                setDraft(draftFromAutomation(current)); setEditorOpen(true); setConflictId(null); setError(null);
+                window.requestAnimationFrame(() => editorHeading.current?.focus());
+              }
+              else setError("Atualize a lista para conferir a versão atual. Sua edição continua preservada no formulário.");
+            }}>{editorOpen ? "Abrir versão atual e substituir minha edição" : "Revisar versão atual"}</button>
+          </> : null}
         </div>
       ) : null}
 
+      {pendingSave ? <div ref={feedbackRef} tabIndex={-1} role={error ? "alert" : "region"} className="rounded-xl border border-[var(--cliente-border)] p-4" aria-label="Salvamento pendente">
+        <p className="font-semibold">{saving ? "Conferindo salvamento…" : "Há uma alteração sem resposta confirmada"}</p>
+        <p className="mt-1 text-sm">{typeof pendingSave.payload.name === "string" ? pendingSave.payload.name : "Alteração de situação do fluxo"}. {error || "A tentativa anterior foi preservada para evitar duplicações."}</p>
+        <button type="button" disabled={saving || !canManage} className="mt-2 min-h-11 rounded-lg bg-[var(--cliente-card-text)] px-4 text-sm text-[var(--cliente-card)] disabled:opacity-50"
+          onClick={() => void runAttempt(pendingSave)}>Retomar salvamento</button>
+      </div> : null}
+      <fieldset disabled={Boolean(pendingSave) || !attemptsReady} className="contents" aria-label="Configuração das automações">
       <header className={styles.header}>
-        <h1>Automações</h1>
+        <h1 ref={workspaceHeading} tabIndex={-1}>Automações</h1>
         <div className={styles.actions}>
           <ClientActionButton type="button" disabled={loading || saving || Boolean(busyId)} onClick={() => void loadData()}>
             <RefreshCw size={15} aria-hidden="true" /> Atualizar lista
@@ -1617,6 +1650,7 @@ function AutomationWorkspace() {
         </details>
       ) : null}
       </> : null}
+      </fieldset>
     </div>
   );
 }

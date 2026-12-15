@@ -1,6 +1,6 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": { "incremental": false },
-  "include": ["../next-env.d.ts", "../app/cliente/painel/automacoes/page.tsx", "../app/cliente/painel/page.tsx", "../app/cliente/painel/relatorios/page.tsx", "../app/cliente/painel/follow-ups/page.tsx", "./crm-pipeline-view.test.mts", "./client-automation-rules.test.mts", "./automation-stage-filters.test.mts", "./automation-pipeline-config.emulator.mts"],
+  "include": ["../next-env.d.ts", "../app/cliente/painel/automacoes/page.tsx", "../app/cliente/painel/page.tsx", "../app/cliente/painel/relatorios/page.tsx", "../app/cliente/painel/follow-ups/page.tsx", "./crm-pipeline-view.test.mts", "./client-automation-rules.test.mts", "./automation-stage-filters.test.mts", "./automation-pipeline-config.emulator.mts", "./client-automation-attempt.test.mts"],
   "exclude": ["../node_modules", "../.next", "../.qa-artifacts", "../_benchmark"]
 }

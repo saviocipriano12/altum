@@ -690,9 +690,11 @@ async function executeActions(
   return actionsExecuted;
 }
 
-export async function listTenantAutomations(tenantId: string) {
+export async function listTenantAutomations(tenantId: string, options?: { withRevision?: boolean }) {
   const snap = await adminDb.collection("automations").where("tenantId", "==", tenantId).limit(120).get();
-  return snap.docs.map((doc) => normalizeAutomationDoc(doc.id, doc.data() as Record<string, unknown>, tenantId));
+  const { automationConfigurationRevision } = options?.withRevision ? await import("@/lib/server/automation-configuration") : { automationConfigurationRevision: null };
+  return snap.docs.map((doc) => ({ ...normalizeAutomationDoc(doc.id, doc.data() as Record<string, unknown>, tenantId),
+    ...(automationConfigurationRevision ? { revision: automationConfigurationRevision(doc) } : {}) }));
 }
 
 export async function claimScheduledAutomationJob(jobId: string, tenantId?: string) {

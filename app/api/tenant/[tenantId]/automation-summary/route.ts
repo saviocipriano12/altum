@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { automationConfigurationRevision } from "@/lib/server/automation-configuration";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import { AI_QUEUE_JOB_TYPE } from "@/lib/server/ai/queue";
@@ -236,7 +237,7 @@ export async function GET(
     }).length;
 
     const automationItems = automationsSnap.docs
-      .map((doc) => normalizeAutomationDoc(doc.id, doc.data() as Record<string, unknown>, tenantId))
+      .map((doc) => ({ ...normalizeAutomationDoc(doc.id, doc.data() as Record<string, unknown>, tenantId), revision: automationConfigurationRevision(doc) }))
       .sort((a, b) => toTime(b.updatedAt) - toTime(a.updatedAt));
     const commercialLeads = leadsSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
     const commercialTasks = tasksSnap.docs.map((doc) => doc.data() as Record<string, unknown>);
