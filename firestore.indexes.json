@@ -1,5 +1,8 @@
 {
   "indexes": [
+    { "collectionGroup": "client_contracts", "queryScope": "COLLECTION", "fields": [
+      { "fieldPath": "status", "order": "ASCENDING" }, { "fieldPath": "clientId", "order": "ASCENDING" }
+    ] },
     {
       "collectionGroup": "tenant_daily_reports",
       "queryScope": "COLLECTION",

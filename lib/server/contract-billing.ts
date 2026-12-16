@@ -7,6 +7,7 @@ import { adminDb } from "@/app/lib/server/firebase-admin";
 import { normalizePhoneBR } from "@/app/lib/server/phone";
 import { AGENCY_TENANT_ID, getWhatsAppChannelForTenant } from "@/app/lib/server/whatsapp-channel";
 import { getWhatsAppMessagingProvider } from "@/lib/server/messaging/registry";
+import { withContractBillingScan, type ContractBillingScan } from "@/lib/server/contract-billing-scan";
 import {
   normalizeChargeBillingType,
   resolveChargeMethodForAsaas,
@@ -32,6 +33,7 @@ type ClientRow = {
 
 type ContractRow = {
   id: string;
+  tenantId: string;
   clientId: string;
   clientName: string;
   status: string;
@@ -95,6 +97,7 @@ export type ContractBillingRunResult = {
   failed: number;
   dryRun: boolean;
   results: ContractBillingRunItem[];
+  skippedReason?: "global_scan_already_running";
 };
 
 export type ContractBillingRunOptions = {
@@ -210,6 +213,7 @@ function normalizeContractRow(docId: string, data: Record<string, unknown>) {
   const autoBillingBillingType = normalizeChargeBillingType(data.autoBillingBillingType);
   return {
     id: docId,
+    tenantId: clean(data.tenantId, 140),
     clientId: clean(data.clientId, 140) || docId,
     clientName: clean(data.clientName, 180) || "Cliente",
     status: clean(data.status, 40).toLowerCase() || "ativo",
@@ -729,10 +733,12 @@ export async function reactivateTenantAfterBillingPayment(input: BillingReactiva
 
 async function processOpenBillingFollowUps(input: {
   contractsById: Map<string, ContractRow>;
+  contractTenantIds: Map<string, string>;
   clientsCache: Map<string, ClientRow>;
   now: Date;
   tenantFilter?: string;
   dryRun?: boolean;
+  canContinue?: () => Promise<boolean>;
 }) {
   const snap = await adminDb
     .collection("financeiro")
@@ -754,7 +760,9 @@ async function processOpenBillingFollowUps(input: {
 
     const contractId = clean(data.contractId, 140);
     const contract = input.contractsById.get(contractId);
-    if (!contract) continue;
+    if (!contract || input.contractTenantIds.get(contractId) !== tenantId ||
+      clean(data.clientId, 140) && clean(data.clientId, 140) !== contract.clientId) continue;
+    if (input.canContinue && !await input.canContinue()) break;
 
     const clientId = clean(data.clientId, 140) || contract.clientId;
     let client = input.clientsCache.get(clientId);
@@ -853,28 +861,86 @@ async function processOpenBillingFollowUps(input: {
   return results;
 }
 
-async function listActiveContracts(limit: number) {
-  const snap = await adminDb
+async function listActiveContracts(limit: number, tenant?: TenantRow, afterId = "") {
+  if (tenant) {
+    const clientIds = [...new Set([tenant.id, tenant.legacyClientId])];
+    const collection = adminDb.collection("client_contracts");
+    // Filter before the limit: an unrelated company's contracts must never
+    // consume the requested company's batch. Direct reads retain old rows
+    // whose document ID identifies the client but whose clientId is absent.
+    const [canonical, linked] = await Promise.all([
+      adminDb.getAll(...clientIds.map(id => collection.doc(id))),
+      collection.where("status", "==", "ativo").where("clientId", "in", clientIds).limit(limit).get(),
+    ]);
+    const selected = new Map<string, ContractRow>();
+    for (const doc of [...canonical, ...linked.docs]) {
+      if (!doc.exists || doc.get("status") !== "ativo") continue;
+      const data = doc.data() as Record<string, unknown>, contract = normalizeContractRow(doc.id, data);
+      if (!clientIds.includes(contract.clientId)) continue;
+      if (clean(data.tenantId, 140) && clean(data.tenantId, 140) !== tenant.id) throw new Error("BILLING_TENANT_CLIENT_BINDING_AMBIGUOUS");
+      selected.set(doc.id, contract);
+    }
+    return [...selected.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, limit);
+  }
+  const query = adminDb
     .collection("client_contracts")
     .where("status", "==", "ativo")
-    .limit(limit)
-    .get();
+    .orderBy(FieldPath.documentId()).limit(limit);
+  let snap = await (afterId ? query.startAfter(afterId) : query).get();
+  // A deleted/inactive cursor row still works as a value boundary. An exhausted
+  // tail wraps on this pass instead of wasting a scheduled execution.
+  if (afterId && snap.empty) snap = await query.get();
 
   return snap.docs.map((doc) =>
     normalizeContractRow(doc.id, doc.data() as Record<string, unknown>)
   );
 }
 
-async function listTenantRows() {
-  const snap = await adminDb.collection("tenants").limit(3000).get();
-  return snap.docs.map<TenantRow>((doc) => {
+async function listTenantRows(tenantId?: string) {
+  const normalize = (doc: FirebaseFirestore.DocumentSnapshot): TenantRow => {
     const data = doc.data() as Record<string, unknown>;
     return {
       id: doc.id,
       name: clean(data.name, 180) || "Tenant",
       legacyClientId: clean(data.legacyClientId, 140) || doc.id,
     };
-  });
+  };
+  if (tenantId) {
+    const doc = await adminDb.collection("tenants").doc(tenantId).get();
+    if (!doc.exists) return [];
+    const tenant = normalize(doc);
+    if (tenant.legacyClientId !== tenant.id) {
+      const [canonicalOwner, aliasOwners] = await Promise.all([
+        adminDb.collection("tenants").doc(tenant.legacyClientId).get(),
+        adminDb.collection("tenants").where("legacyClientId", "==", tenant.legacyClientId).limit(2).get(),
+      ]);
+      if (canonicalOwner.exists || aliasOwners.docs.some(owner => owner.id !== tenant.id)) throw new Error("BILLING_TENANT_CLIENT_BINDING_AMBIGUOUS");
+    }
+    return [tenant];
+  }
+  return [];
+}
+
+async function resolveGlobalContractTenants(contracts: ContractRow[]) {
+  const resolved = new Map<string, { tenant: TenantRow | null; ambiguous: boolean }>();
+  const ids = [...new Set(contracts.map(contract => contract.clientId))];
+  // Resolve only this page, independent of the total number of companies.
+  // Bound concurrent reads; a duplicate alias must not be resolved by map order.
+  for (let i = 0; i < ids.length; i += 10) await Promise.all(ids.slice(i, i + 10).map(async clientId => {
+    const [canonical, aliases] = await Promise.all([
+      adminDb.collection("tenants").doc(clientId).get(),
+      adminDb.collection("tenants").where("legacyClientId", "==", clientId).limit(2).get(),
+    ]);
+    const candidates = new Map<string, FirebaseFirestore.DocumentSnapshot>();
+    if (canonical.exists) candidates.set(canonical.id, canonical);
+    for (const alias of aliases.docs) candidates.set(alias.id, alias);
+    const selected = [...candidates.values()][0];
+    resolved.set(clientId, { ambiguous: candidates.size > 1, tenant: selected ? {
+      id: selected.id, name: clean(selected.get("name"), 180) || "Tenant",
+      legacyClientId: clean(selected.get("legacyClientId"), 140) || selected.id,
+    } : null });
+  }));
+  return resolved;
 }
 
 async function readClientRow(clientId: string) {
@@ -1166,15 +1232,26 @@ async function processStripeReminderWindow(input: {
 export async function runContractBillingCycle(
   options?: ContractBillingRunOptions
 ): Promise<ContractBillingRunResult> {
+  if (clean(options?.tenantId, 140)) return runContractBillingPass(options);
+  return await withContractBillingScan(options?.dryRun === true, scan => runContractBillingPass(options, scan)) ?? {
+    processed: 0, generated: 0, reminded: 0, suspended: 0, skipped: 0, failed: 0,
+    dryRun: options?.dryRun === true, results: [], skippedReason: "global_scan_already_running",
+  };
+}
+
+async function runContractBillingPass(
+  options?: ContractBillingRunOptions, scan?: ContractBillingScan,
+): Promise<ContractBillingRunResult> {
   const dryRun = options?.dryRun === true;
   const tenantFilter = clean(options?.tenantId, 140);
   const maxContracts = Math.max(1, Math.min(500, Math.round(toNumber(options?.maxContracts, 120))));
   const now = options?.now instanceof Date ? options.now : new Date();
 
-  const [contracts, tenants] = await Promise.all([
-    listActiveContracts(maxContracts),
-    listTenantRows(),
-  ]);
+  const tenants = await listTenantRows(tenantFilter);
+  const contracts = tenantFilter
+    ? tenants[0] ? await listActiveContracts(maxContracts, tenants[0]) : []
+    : await listActiveContracts(maxContracts, undefined, scan?.afterId);
+  const globalTenants = scan ? await resolveGlobalContractTenants(contracts) : null;
 
   const tenantByLegacyClientId = new Map<string, TenantRow>();
   const tenantById = new Map<string, TenantRow>();
@@ -1185,11 +1262,16 @@ export async function runContractBillingCycle(
 
   const clientsCache = new Map<string, ClientRow>();
   const contractsById = new Map(contracts.map((contract) => [contract.id, contract]));
+  const contractTenantIds = new Map<string, string>();
   const results: ContractBillingRunItem[] = [];
+  let visited = 0;
 
   for (const contract of contracts) {
+    if (scan && !await scan.canContinue()) break;
+    visited++;
     const dueDate = formatYmd(resolveDueDate(contract, now));
-    const tenant = resolveContractTenant(contract, tenantByLegacyClientId, tenantById);
+    const globalTenant = globalTenants?.get(contract.clientId);
+    const tenant = globalTenants ? globalTenant?.tenant : resolveContractTenant(contract, tenantByLegacyClientId, tenantById);
     const tenantId = tenant?.id || "";
 
     const pushResult = (item: Omit<ContractBillingRunItem, "tenantId" | "dueDate">) => {
@@ -1199,6 +1281,11 @@ export async function runContractBillingCycle(
         dueDate,
       });
     };
+
+    if (globalTenant?.ambiguous || contract.tenantId && tenant?.id !== contract.tenantId) {
+      pushResult({ contractId: contract.id, clientId: contract.clientId, status: "failed", reason: "BILLING_TENANT_CLIENT_BINDING_AMBIGUOUS" });
+      continue;
+    }
 
     if (!tenantId) {
       pushResult({
@@ -1219,6 +1306,7 @@ export async function runContractBillingCycle(
       });
       continue;
     }
+    contractTenantIds.set(contract.id, tenantId);
 
     if (isStripeSubscriptionContract(contract)) {
       const stripeReminderResult = await processStripeReminderWindow({
@@ -1444,12 +1532,16 @@ export async function runContractBillingCycle(
 
   const followUpResults = await processOpenBillingFollowUps({
     contractsById,
+    contractTenantIds,
     clientsCache,
     now,
     tenantFilter,
     dryRun,
+    canContinue: scan?.canContinue,
   });
   results.push(...followUpResults);
+  if (scan) await scan.complete(visited < contracts.length || contracts.length === maxContracts
+    ? visited ? contracts[visited - 1].id : scan.afterId || null : null);
 
   const generated = results.filter((item) => item.status === "generated").length;
   const reminded = results.filter((item) => item.status === "reminded").length;
