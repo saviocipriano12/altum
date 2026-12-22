@@ -11,7 +11,7 @@ import { runColdHandlerTurn } from "./cold-handler-turn.mts";
 export const SUPPORTED_CORPUS_HANDLER_CASES = DEVELOPMENT_HANDLER_CASE_IDS;
 
 /** Run in a dedicated process: this diagnostic temporarily replaces env/fetch. */
-export async function collectHandlerBaseline(config: { shopify?: boolean; corpusCaseId?: string; paidModel?: boolean; humanTakeover?: boolean;
+export async function collectHandlerBaseline(config: { shopify?: boolean; corpusCaseId?: string; paidModel?: boolean; humanTakeover?: boolean; modelLedConversation?: boolean; conversationPrelude?: string[];
   catalogScenario?: { id: string; inputs: string[]; productNames: string[]; ageBeforeTurn?: Record<number, number> } } = {}) {
   const requestedCase = config.corpusCaseId ? developmentCorpus().find(item => item.scenario.id === config.corpusCaseId) : null;
   if (config.corpusCaseId && (!requestedCase || !(SUPPORTED_CORPUS_HANDLER_CASES as readonly string[]).includes(config.corpusCaseId))) {
@@ -30,7 +30,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "synthetic-no-billing-key", ANTHROPIC_API_KEY: "",
     GEMINI_API_KEY: "", GOOGLE_API_KEY: "", MISTRAL_API_KEY: "" });
   const prefix = `qa_rebuild_handler_${Date.now()}_${randomUUID().slice(0, 8)}`, tenantId = `${prefix}_a`, foreignTenantId = `${prefix}_b`;
-  const modelRequests: Array<{ messages: Array<{ role: string; content: string }>; responseText: string }> = [];
+  const modelRequests: Array<{ messages: Array<{ role: string; content: string }>; responseText: string; result?: Record<string, unknown> }> = [];
   const delivered: Array<{ text: string; recipient: string }> = [];
   const purchaseConfirmations: Array<{ recipient: string; templateName: string; params: unknown[] }> = [];
   const blockedNetwork: string[] = [];
@@ -54,15 +54,15 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
       const body = JSON.parse(String(options?.body));
       if (config.paidModel && requestedCase && activeCorpusInboundText) {
         if (paidCallFailed) throw new Error("Lote pago suspenso apos resultado incerto; nao tentar outro modelo automaticamente.");
-        const requestRecord = { messages: body.messages, responseText: "" };
+        const requestRecord: typeof modelRequests[number] = { messages: body.messages, responseText: "" };
         modelRequests.push(requestRecord);
         try {
           const paid = await callMissionEvaluationModel({ callId: `${prefix}.model.${++paidAttemptIndex}`, caseId: requestedCase.scenario.id,
-            caseHash: corpusCaseHash(requestedCase), syntheticData: true, messages: body.messages }, originalEnv.OPENAI_API_KEY!,
+            caseHash: corpusCaseHash(requestedCase), syntheticData: true, messages: body.messages, modelLedConversation: config.modelLedConversation }, originalEnv.OPENAI_API_KEY!,
           async (paidUrl, paidOptions) => { paidModelCalls++; return originalFetch(paidUrl, paidOptions); });
           paidReceipts.push(paid.receipt);
           const raw = paid.data.choices?.[0]?.message?.content || "";
-          try { requestRecord.responseText = String(JSON.parse(raw).responseText || ""); } catch { requestRecord.responseText = raw; }
+          try { requestRecord.result = JSON.parse(raw); requestRecord.responseText = String(requestRecord.result?.responseText || ""); } catch { requestRecord.responseText = raw; }
           return Response.json(paid.data);
         } catch (error) {
           paidCallFailed = true; paidErrors.push(error instanceof Error ? error.message : "paid_call_failed"); throw error;
@@ -127,7 +127,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     blockedNetwork.push(`${target.origin}${target.pathname}`);
     throw new Error("Rede bloqueada pelo diagnostico isolado");
   };
-  const criticalFiles = ["lib/server/ai/agent.ts", "lib/server/ai/router.ts", "lib/server/ai/knowledge-context.ts", "lib/server/chat-outbound.ts",
+  const criticalFiles = ["lib/ai-model-led-conversation.ts", "lib/server/ai/response-composer.ts", "lib/server/ai/agent.ts", "lib/server/ai/router.ts", "lib/server/ai/knowledge-context.ts", "lib/server/chat-outbound.ts",
     "lib/server/commerce/conversation-catalog.ts", "lib/server/commerce/providers/shopify.ts", "lib/shopify-conversation-catalog.ts"];
   const hashes = async () => Object.fromEntries(await Promise.all(criticalFiles.map(async path => [path,
     createHash("sha256").update(await readFile(fileURLToPath(new URL(`../../${path}`, import.meta.url)))).digest("hex")])));
@@ -142,7 +142,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     const { enqueueConversationCommercialObservation, processConversationCommercialObservationJobs } = await import("../../lib/server/crm/conversation-observation-queue.ts");
     const channelId = `${prefix}_channel`, chatId = `${prefix}_chat`, leadId = `${prefix}_lead`;
     await adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, name: "Loja Aurora ficticia", businessProfileId: "ecommerce",
-      ai: { enabled: true, assistantRole: "sales", agentName: "Assistente Aurora", businessSummary: "Loja Shopify de roupas Aurora. Estoque e preco somente pela loja conectada.",
+      ai: { enabled: true, conversationEngine: config.modelLedConversation ? "model_led_v1" : "legacy", assistantRole: "sales", agentName: "Assistente Aurora", businessSummary: "Loja Shopify de roupas Aurora. Estoque e preco somente pela loja conectada.",
         objective: "Ajudar com produtos e politica da loja sem impor reuniao.", voiceReplyEnabled: false, handoffNotifyEnabled: false,
         operatingProfile: { autonomyMode: "hybrid", responseStyle: "concise", preferredProviders: ["openai"], monthlyBudgetUsd: 0, monthlyUsageCap: 0,
           ...(config.paidModel ? { conversationModelOverride: EVALUATION_CANDIDATE.model } : {}) } } });
@@ -206,7 +206,8 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
       }) as unknown as typeof dns.lookup;
       syncBuiltinESMExports();
       Object.assign(process.env, { SHOPIFY_LIVE_CATALOG_STORES: shopHost, SHOPIFY_LIVE_CATALOG_MODE: "pilot" });
-      const cases = config.catalogScenario ? [config.catalogScenario] : requestedCase ? [{ id: requestedCase.scenario.id, inputs: requestedCase.scenario.turns }] : [
+      const cases = config.catalogScenario ? [config.catalogScenario] : requestedCase ? [{ id: requestedCase.scenario.id,
+        inputs: [...(config.conversationPrelude || []), ...requestedCase.scenario.turns] }] : [
         { id: "purchase-link", inputs: ["Voces tem a camisa Aurora preta?", "G", "Pode mandar o link direto do produto para comprar"] },
         { id: "size-correction", inputs: ["Voces tem a camisa Aurora preta?", "G", "Na verdade GG"] },
         { id: "lookup-failure", inputs: ["Voces tem a camisa Aurora preta?", "GG", "O GG ainda tem estoque?"] },

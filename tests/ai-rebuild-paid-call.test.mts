@@ -42,6 +42,19 @@ test("no credential, holdout/unknown case, changed revision and unsupported payl
   await assert.rejects(executeBudgetedEvaluationCall({ ...input(), caseHash: "changed" }, { ledger, transport, apiKey: "fake" }), /revisao/);
   assert.equal(ledger.snapshot().calls, 0);
 }));
+
+test("model-led evaluation uses the actual strict response format without changing the budget or allowing arbitrary schemas", async () => fixture(async ledger => {
+  const transport: typeof fetch = async (_url, options) => {
+    const body = JSON.parse(String(options?.body));
+    assert.equal(body.response_format.type, "json_schema");
+    assert.equal(body.response_format.json_schema.strict, true);
+    assert.ok(body.response_format.json_schema.schema.required.includes("catalogDirective"));
+    assert.equal(body.max_completion_tokens, 1500); assert.equal(body.store, false);
+    return Response.json({ id: "chatcmpl-fixture-schema", model: body.model, usage: { prompt_tokens: 100, completion_tokens: 20 }, choices: [] });
+  };
+  const result = await executeBudgetedEvaluationCall({ ...input(), modelLedConversation: true }, { ledger, transport, apiKey: "fake-not-real" });
+  assert.equal(result.receipt.chargedUpperBoundMicrousd, 72); assert.equal(result.balance.outstanding, 0);
+}));
 test("timeout and invalid/missing usage keep full reservation without automatic retry", async () => fixture(async ledger => {
   let calls = 0;
   const transport: typeof fetch = async () => { calls++; throw new Error("simulated unknown result"); };

@@ -1,0 +1,72 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import dns from "node:dns/promises";
+import { syncBuiltinESMExports } from "node:module";
+
+test("interpreted continuation rechecks the bound selection; corrections, privacy and financial boundaries remain enforced", async () => {
+  assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:8080");
+  assert.equal(process.env.FIREBASE_PROJECT_ID, "demo-altum-qa-lab");
+  assert.ok(!process.env.FIREBASE_SERVICE_ACCOUNT_KEY && !process.env.GOOGLE_APPLICATION_CREDENTIALS);
+  process.env.SECRET_ENCRYPTION_KEY = "27".repeat(32);
+  process.env.SHOPIFY_LIVE_CATALOG_MODE = "live";
+  const id = `model_led_${randomUUID().replaceAll("-", "")}`;
+  const tenantId = `${id}_tenant`, connectionId = `${id}_connection`, store = `${id.replaceAll("_", "-")}.myshopify.com`;
+  process.env.SHOPIFY_LIVE_CATALOG_STORES = store;
+  const { adminDb: db } = await import("../app/lib/server/firebase-admin.ts");
+  const { lookupConversationCatalog } = await import("../lib/server/commerce/conversation-catalog.ts");
+  const { allTenantModules } = await import("../lib/tenant-entitlements.ts");
+  const { storeCommerceCredentials } = await import("../lib/server/commerce/registry.ts");
+  const fetchBefore = globalThis.fetch, dnsBefore = dns.lookup;
+  const requests: Array<Record<string, unknown>> = [];
+  let price = "149.90";
+  dns.lookup = (async (host: string) => { assert.equal(host, store); return [{ address: "203.0.113.27", family: 4 }]; }) as unknown as typeof dns.lookup;
+  syncBuiltinESMExports();
+  globalThis.fetch = async (url, init) => {
+    const target = new URL(String(url)); assert.equal(target.hostname, store);
+    const body = JSON.parse(String(init?.body)); assert.match(body.query, /^query AltumLive/); assert.doesNotMatch(body.query, /\bmutation\b/);
+    requests.push(body.variables);
+    assert.equal(body.variables.id, "gid://shopify/Product/901", "continuation reads the authorized product, never a query from conversational filler");
+    return Response.json({ data: { shop: { currencyCode: "BRL" }, product: {
+      id: "gid://shopify/Product/901", title: "Camisa Aurora preta", status: "ACTIVE", onlineStoreUrl: "https://fictional.invalid/products/aurora",
+      variants: { pageInfo: { hasNextPage: false }, nodes: ["M", "G", "GG"].map((size, index) => ({
+        id: `gid://shopify/ProductVariant/${9010 + index}`, title: size, price, selectedOptions: [{ name: "Tamanho", value: size }],
+        availableForSale: true, inventoryQuantity: 3, sellableOnlineQuantity: 3, inventoryPolicy: "DENY",
+      })) },
+    } } });
+  };
+  const refs = [db.collection("tenants").doc(tenantId), db.collection("tenant_entitlements").doc(tenantId), db.collection("ecommerce_connections").doc(connectionId)];
+  try {
+    await refs[0].set({ status: "active", billingStatus: "active" });
+    await refs[1].set({ tenantId, mode: "custom", modules: allTenantModules(true), limits: {} });
+    await refs[2].set({ tenantId, provider: "shopify", status: "active", storeId: store, storeUrl: `https://${store}`,
+      apiCredentials: storeCommerceCredentials({ accessToken: "fictional-never-real" }) });
+    const context = { connectionId, leadId: `${id}_lead`, commercialSelectionId: `${id}_selection`, productId: "gid://shopify/Product/901",
+      productName: "Camisa Aurora preta", selection: { Tamanho: "G" }, updatedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(), awaitingPurchaseLink: true };
+    const base = { tenantId, chatId: `${id}_chat`, leadId: context.leadId, commercialSelectionId: context.commercialSelectionId,
+      context, allowedTools: ["knowledge_read"], hasReplied: true, finalAttempt: true };
+    const continuation = { action: "purchase_link", evidence: "É essa mesmo", confidence: 0.97, productId: "gid://shopify/Product/999" };
+    const first = await lookupConversationCatalog({ ...base, inboundText: "É essa mesmo", continuation });
+    assert.equal(first?.reason, "shopify_live_purchase_link"); assert.equal(first?.context?.selection.Tamanho, "G");
+    assert.ok(first?.verifiedUrls?.[0].endsWith("?variant=9011")); assert.match(first!.responseText, /149,90/);
+    price = "169.90";
+    const refreshed = await lookupConversationCatalog({ ...base, inboundText: "É essa mesmo", continuation });
+    assert.match(refreshed!.responseText, /169,90/); assert.doesNotMatch(refreshed!.responseText, /149,90/);
+    const corrected = await lookupConversationCatalog({ ...base, context: { ...context, updatedAt: new Date().toISOString() }, inboundText: "GG",
+      continuation: { action: "purchase_link", evidence: "GG", confidence: 0.97 } });
+    assert.equal(corrected?.context?.selection.Tamanho, "GG"); assert.equal(corrected?.variantId, "gid://shopify/ProductVariant/9012");
+    for (const changed of [{ leadId: `${id}_other` }, { commercialSelectionId: `${id}_other` }, { allowedTools: [] }]) {
+      const count = requests.length;
+      assert.equal(await lookupConversationCatalog({ ...base, ...changed, inboundText: "É essa mesmo", continuation }), null);
+      assert.equal(requests.length, count);
+    }
+    const count = requests.length;
+    assert.equal(await lookupConversationCatalog({ ...base, inboundText: "Confirmar pagamento",
+      continuation: { action: "purchase_link", evidence: "Confirmar pagamento", confidence: 0.99 } }), null);
+    assert.equal(requests.length, count);
+    assert.equal((await db.collection("chat_outbound_jobs").where("tenantId", "==", tenantId).get()).size, 0);
+  } finally {
+    globalThis.fetch = fetchBefore; dns.lookup = dnsBefore; syncBuiltinESMExports();
+    await Promise.all(refs.map(ref => ref.delete())); await db.terminate();
+  }
+});

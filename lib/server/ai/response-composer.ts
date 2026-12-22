@@ -255,6 +255,10 @@ export function composeAiResponse(input: {
     let removed = false;
     text = text.replace(/https?:\/\/\S+/gi, (url) => {
       if (input.verifiedUrls?.includes(url)) return url;
+      // Sentence/Markdown punctuation is not part of the allowlisted URL.
+      // Compare the whole candidate, never a prefix or a matching hostname.
+      const candidate = url.replace(/[.,!?;:)\]}]+$/, "");
+      if (candidate !== url && input.verifiedUrls?.includes(candidate)) return url;
       removed = true;
       return "";
     }).replace(/[ \t]+([.,!?])/g, "$1").trim();
@@ -448,8 +452,9 @@ export function composeAiResponse(input: {
     if (!repeatsPriceAmount && (requestsRepeat || countConversationQuestions(text) === 0)) {
       transformations.push(requestsRepeat ? "answer_repeated_on_request" : "repeated_answer_preserved");
     } else {
+      const acknowledgement = keepConversationQuestionLimit(text, 0).trim();
       text = repeatsPriceAmount ? "Preciso conferir o valor atual antes de confirmar o preço novamente."
-        : adviceForConfirmedGoal(input.relationshipState) || "Essa pergunta já foi feita. Qual dúvida ficou pendente para eu ajudar você a resolver?";
+        : adviceForConfirmedGoal(input.relationshipState) || acknowledgement || "Continuo por aqui para ajudar você.";
       transformations.push("repeated_outbound_repaired");
     }
   }

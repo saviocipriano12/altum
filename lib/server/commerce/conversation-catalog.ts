@@ -11,7 +11,7 @@ import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalog
   usableCommerceContext, selectedCatalogIntent, applySelectedCatalogSize, isLiveCatalogPilotAllowed, catalogFollowup, catalogSocialReply, wantsStoreWebsite,
   welcomeCatalogTurn, resolveStoreWebsite, acceptedCatalogInterpretation, isProtectedCommerceTurn,
   catalogAlternativePhrase, catalogRecoveryTurn, productDisplayName, catalogDiscoveryTurn, catalogRequestText, requestsSelectedPurchaseLink,
-  restoreCatalogDiscoveryContext, type CommerceConversationTurn, type CommerceConversationContext } from "@/lib/shopify-conversation-catalog";
+  restoreCatalogDiscoveryContext, acceptedCatalogContinuation, type CommerceConversationTurn, type CommerceConversationContext } from "@/lib/shopify-conversation-catalog";
 
 // Explicit store allowlist for the pilot. No new behavior for other companies.
 export async function lookupConversationCatalog(input: {
@@ -22,13 +22,15 @@ export async function lookupConversationCatalog(input: {
   // Must be the tenant/lead/source-bounded history, excluding the current turn.
   previousMessages?: readonly { sender: string; text: string }[];
   interpretation?: unknown; allowSemanticRetry?: boolean; finalAttempt?: boolean;
+  continuation?: unknown;
   // Trusted tenant settings, never a value supplied by a contact or model.
   rollout?: AiConversationRollout;
 }): Promise<CommerceConversationTurn | null> {
   // Publication does not silently activate new replies to real customers.
   if (!input.preview && process.env.SHOPIFY_LIVE_CATALOG_MODE !== "live" && !input.chatId) return null;
   const recent = input.resetTopic ? null : usableCommerceContext(input.context);
-  const referentialIntent = selectedCatalogIntent(input.inboundText);
+  const continuation = acceptedCatalogContinuation(input.continuation, input.inboundText);
+  const referentialIntent = selectedCatalogIntent(input.inboundText) || continuation;
   let purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, null);
   // A greeting after a pause must not erase the buyer's stored preferences.
   // Only same-lead/selection references survive; every commercial claim still
@@ -42,8 +44,10 @@ export async function lookupConversationCatalog(input: {
     || input.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
   ) ? null : candidate;
   const interpretedQuery = acceptedCatalogInterpretation(input.interpretation, input.inboundText);
+  const continueSelection = continuation && !interpretedQuery && Boolean(input.leadId) && selectedCatalogIntent(input.inboundText)?.kind !== "size" && previous?.productId && !previous.pendingProducts
+    && previous.leadId === input.leadId && (previous.commercialSelectionId || "") === (input.commercialSelectionId || "");
   if (!input.allowedTools.includes("knowledge_read") || isProtectedCommerceTurn(input.inboundText)
-    || (!isCatalogTurn(input.inboundText, previous) && !interpretedQuery)) return null;
+    || (!isCatalogTurn(input.inboundText, previous) && !interpretedQuery && !continueSelection)) return null;
   const exclusiveTest = isExplicitAiTestConversation(input);
   const unavailable = () => catalogRecoveryTurn(catalogTurnFallback("unavailable", ""), "lookup_unavailable", catalogSearchPhrase(input.inboundText));
   const stores = (process.env.SHOPIFY_LIVE_CATALOG_STORES || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
@@ -69,10 +73,12 @@ export async function lookupConversationCatalog(input: {
   const requestText = catalogRequestText(input.inboundText, compatiblePrevious);
   const discovery = catalogDiscoveryTurn(input.inboundText, compatiblePrevious, connection.id);
   if (discovery && !wantsStoreWebsite(input.inboundText)) return present(discovery);
-  purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, compatiblePrevious);
+  purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, compatiblePrevious)
+    || Boolean(continueSelection && continuation === "purchase_link");
   const websiteRequested = wantsStoreWebsite(input.inboundText)
     || Boolean(!purchaseLinkRequested && compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
-  const followup = catalogFollowup(input.inboundText, compatiblePrevious || {
+  const followup: ReturnType<typeof catalogFollowup> = continueSelection && compatiblePrevious?.productId
+    ? { productId: compatiblePrevious.productId } : catalogFollowup(input.inboundText, compatiblePrevious || {
     connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
   });
   if (followup.turn && !websiteRequested && !interpretedQuery) return present({ ...followup.turn,

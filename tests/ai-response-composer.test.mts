@@ -122,6 +122,21 @@ test("no unexecuted search, media or notification claims reach a client", () => 
   assert.match(sent.text, /Já enviei/);
 });
 
+test("a verified product URL survives sentence punctuation while modified variants, suffixes and query parameters remain blocked", () => {
+  const url = "https://fictional.invalid/product?variant=9011";
+  for (const suffix of [".", ". Qualquer dúvida, estou por aqui.", ")", ",", "!"]) {
+    const result = composeAiResponse({ inboundText: "Pode mandar o link para comprar", draftText: `Aqui está: ${url}${suffix}`,
+      verifiedUrls: [url], repeatVerifiedProductLink: true });
+    assert.ok(result.text.includes(url), result.text);
+    assert.ok(!result.receipt.transformations.includes("unauthorized_url_removed"));
+  }
+  for (const modified of [url.replace("9011", "9012"), `${url}&coupon=FAKE`, `${url}/other`, url.replace(".invalid", ".invalid.evil.test")]) {
+    const result = composeAiResponse({ inboundText: "Pode mandar o link", draftText: `Aqui está: ${modified}.`, verifiedUrls: [url] });
+    assert.doesNotMatch(result.text, /https?:\/\//);
+    assert.ok(result.receipt.transformations.includes("unauthorized_url_removed"));
+  }
+});
+
 test("handoff sempre reconhece a transferencia e preserva no maximo uma pergunta", () => {
   const result = composeAiResponse({
     inboundText: "Quero falar com alguém.",

@@ -144,6 +144,18 @@ export function requestsSelectedPurchaseLink(text: string, previous: CommerceCon
     || Boolean(previous?.productId && previous.awaitingPurchaseLink && /^(sim|quero|pode|pode sim|manda|pode mandar|sim por favor)[!.\s]*$/.test(normalize(text)));
 }
 
+// A model can interpret a reference to the existing selection, but cannot
+// supply a product ID, change a variant, or authorize a financial action.
+export function acceptedCatalogContinuation(value: unknown, inboundText: string): "continue_selection" | "purchase_link" | null {
+  if (!value || typeof value !== "object" || isProtectedCommerceTurn(inboundText)) return null;
+  const proposal = value as Record<string, unknown>;
+  if (proposal.action !== "continue_selection" && proposal.action !== "purchase_link") return null;
+  if (typeof proposal.confidence !== "number" || !Number.isFinite(proposal.confidence) || proposal.confidence < 0.9 || proposal.confidence > 1
+    || typeof proposal.evidence !== "string" || !proposal.evidence.trim()
+    || !normalize(inboundText).includes(normalize(proposal.evidence))) return null;
+  return proposal.action;
+}
+
 export function isProtectedCommerceTurn(text: string) {
   return /\b(humano|atendente|cancelar|reembolso|pedido|pagamento|comprovante|rastreio|senha|cvv|desconto|frete|prazo|troca|reclamacao|negociacao|original|tecido)\b/.test(normalize(text));
 }

@@ -1,14 +1,17 @@
 import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
-import { mkdirSync, openSync, writeFileSync, fsyncSync, closeSync, readFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import { mkdirSync, openSync, writeFileSync, fsyncSync, closeSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { EvaluationSpendLedger, initializeSpendLedger } from "./spend-ledger.mts";
 import { EVALUATION_CANDIDATE } from "./budget.mts";
 
-const directory = fileURLToPath(new URL("../../.altum-evaluation/shopify-rebuild/", import.meta.url));
+const localDirectory = fileURLToPath(new URL("../../.altum-evaluation/shopify-rebuild/", import.meta.url));
+// An isolated checkout may link to the existing mission's physical directory.
+// Bind the marker to that owner; never copy/reset its ledger or create a balance.
+const directory = existsSync(localDirectory) ? realpathSync(localDirectory) : localDirectory;
 export const MISSION_SPEND_PATH = join(directory, "usd3.sqlite");
 const markerPath = join(directory, "authorization-consumed.json");
 const marker = { scope: "altum-shopify-rebuild-2026-10-19-usd3", capMicrousd: 3_000_000,
-  model: EVALUATION_CANDIDATE.model, workspace: fileURLToPath(new URL("../../", import.meta.url)) };
+  model: EVALUATION_CANDIDATE.model, workspace: resolve(directory, "../..") + sep };
 
 /** One-time explicit initialization. A missing DB never creates a fresh balance. */
 export function initializeMissionSpendOnce() {

@@ -36,7 +36,8 @@ import {
   type AltumAiResponseStyle,
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
-import { runConversationAgent } from "@/lib/server/ai/router";
+import { runConversationAgent, type ConversationAgentInput } from "@/lib/server/ai/router";
+import { catalogReplyEvidence, groundedCatalogRewrite } from "@/lib/ai-model-led-conversation";
 import { boundedConversationText, conversationDeliveryStatus, isUnconfirmedConversationTurn } from "@/lib/server/ai/conversation-context";
 import { conversationMessageRemoved, conversationMessageSender, readConversationThroughSource } from "@/lib/server/ai/conversation-history";
 import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, parsePublishedFixedPriceSentence, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
@@ -48,7 +49,7 @@ import { prepareAiAppointmentStatus, unverifiedAppointmentStatusReply } from "@/
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
-import { catalogSearchProposal } from "@/lib/shopify-conversation-catalog";
+import { catalogSearchProposal, catalogTurnFallback, usableCommerceContext } from "@/lib/shopify-conversation-catalog";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
 import { hasUnresolvedAppointmentCondition, readExplicitAppointmentPreference } from "@/lib/appointment-preference";
 import { getAiMonthlyUsageSnapshot } from "@/lib/server/ai/usage-ledger";
@@ -307,6 +308,7 @@ type ConversationMessage = {
 type TenantAiConfig = {
   enabled: boolean;
   responsePaused: boolean;
+  conversationEngine: "legacy" | "model_led_v1";
   tenantContextConfigured: boolean;
   businessProfileId: BusinessProfileId;
   businessProfileLabel: string;
@@ -1342,6 +1344,7 @@ export function parseAiConfig(settings: Awaited<ReturnType<typeof getTenantSetti
   return {
     enabled: ai.enabled !== false,
     responsePaused: ai.responsePaused === true,
+    conversationEngine: ai.conversationEngine === "model_led_v1" ? "model_led_v1" : "legacy",
     tenantContextConfigured,
     businessProfileId,
     businessProfileLabel: businessProfile.label,
@@ -5596,7 +5599,14 @@ export async function handleIncomingMessage(
     ? chatData.commercialContext.id : undefined;
   const catalogSourceIndex = conversation.findIndex(turn => turn.id === messageId);
   const catalogPreviousMessages = catalogSourceIndex >= 0 ? conversation.slice(0, catalogSourceIndex) : [];
-  let liveCatalogTurn = confirmedTeamHandoff || appointmentChange || customerSetsTiming ? null : await lookupConversationCatalog({
+  const modelLedConversation = shouldUseProviderLlm && aiConfig.conversationEngine === "model_led_v1";
+  const rememberedCatalog = usableCommerceContext(chatData.commerceConversationContext, Date.now(), 90 * 86_400_000);
+  const modelCommerceContext = rememberedCatalog && rememberedCatalog.leadId === leadId
+    && (rememberedCatalog.commercialSelectionId || "") === (catalogCommercialSelectionId || "") ? {
+      product: rememberedCatalog.productName, selection: rememberedCatalog.selection, requestedText: rememberedCatalog.requestedText,
+      choices: rememberedCatalog.pendingProducts?.map(item => item.name),
+    } : undefined;
+  let liveCatalogTurn = modelLedConversation || confirmedTeamHandoff || appointmentChange || customerSetsTiming ? null : await lookupConversationCatalog({
     tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
     inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
     previousMessages: catalogPreviousMessages,
@@ -5663,12 +5673,12 @@ export async function handleIncomingMessage(
     : canUseKnowledgeQuestionReply ? replyToDemoContinuation(inboundText, previousBuyerText) : null;
 
   let llmRun: Awaited<ReturnType<typeof runConversationAgent>> | null = null;
+  let conversationAgentInput: ConversationAgentInput | null = null;
   let unexpectedProviderError = "";
   if (shouldUseProviderLlm && !customerSetsTiming && !meetingRequest && !directPublishedReply && !documentedDetailReply && !confirmedTeamHandoff &&
       (!liveCatalogTurn || liveCatalogTurn.needsInterpretation)) {
     try {
-      llmRun = await runConversationAgent(
-        {
+      conversationAgentInput = {
           tenantId,
           chatId,
           inboundText,
@@ -5706,9 +5716,9 @@ export async function handleIncomingMessage(
           kbDocs,
           preferredProviders: aiConfig.preferredProviders,
           tenantContextConfigured,
-        },
-        aiConfig.runtimePolicy
-      );
+          modelLedConversation, commerceContext: modelLedConversation ? modelCommerceContext : undefined,
+        };
+      llmRun = await runConversationAgent(conversationAgentInput, aiConfig.runtimePolicy);
     } catch (error) {
       unexpectedProviderError =
         error instanceof Error ? sanitizeText(error.message, 280) : "conversation_router_unexpected_error";
@@ -5719,19 +5729,44 @@ export async function handleIncomingMessage(
     contract: specialistExecution,
     result: rawLlmResult,
   });
-  const llmResult = specialistOutputValidation.accepted && rawLlmResult
+  let llmResult = specialistOutputValidation.accepted && rawLlmResult
     ? { ...rawLlmResult, nextAction: specialistOutputValidation.nextAction }
     : null;
-  const proposedCatalogSearch = catalogSearchProposal(llmResult, inboundText);
-  if (!customerSetsTiming && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
+  // CRM fields describe the customer; they are not tool calls. In the new
+  // engine only an explicit, evidenced search may start a product lookup.
+  const proposedCatalogSearch = catalogSearchProposal(modelLedConversation && llmResult
+    ? { catalogSearch: llmResult.catalogSearch } : llmResult, inboundText);
+  if (!customerSetsTiming && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation ||
+      modelLedConversation && llmResult && (!llmResult.messageIntent || llmResult.messageIntent === "catalog_request"))) {
     liveCatalogTurn = await lookupConversationCatalog({
       tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
       inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
       previousMessages: catalogPreviousMessages,
       hasReplied: conversation.some((item) => item.sender === "agent"),
       resetTopic: turnPolicy.resetCommercialTopic, interpretation: proposedCatalogSearch, finalAttempt: true,
+      continuation: modelLedConversation && llmResult?.messageIntent === "catalog_request" ? llmResult.catalogContinuation : undefined,
       allowedTools: specialistExecution.taskKind === "human_handoff" ? [] : specialistExecution.allowedTools,
     }) || liveCatalogTurn;
+  }
+  if (modelLedConversation && !liveCatalogTurn && llmResult?.messageIntent === "catalog_request") {
+    // A planner response is never a verified product answer. Missing/invalid
+    // tool planning must not leak invented availability, links or media promises.
+    liveCatalogTurn = { ...catalogTurnFallback("catalog_plan_unverified", "Ainda não consegui conferir essa opção na loja. Pode me informar o nome do produto ou modelo?"),
+      decision: "ask_more" };
+  }
+  if (modelLedConversation && liveCatalogTurn && liveCatalogTurn.status !== "catalog_plan_unverified" && conversationAgentInput && llmResult?.messageIntent === "catalog_request") {
+    const rewritten = await runConversationAgent({ ...conversationAgentInput,
+      verifiedCatalogReply: catalogReplyEvidence(liveCatalogTurn) }, aiConfig.runtimePolicy).catch(() => null);
+    const rewrittenResult = rewritten?.result;
+    if (rewrittenResult) {
+      const validated = groundedCatalogRewrite(liveCatalogTurn, rewrittenResult.responseText);
+      if (validated) liveCatalogTurn = { ...liveCatalogTurn, responseText: validated };
+      llmResult = { ...llmResult,
+        inputTokens: (llmResult.inputTokens || 0) + (rewrittenResult.inputTokens || 0),
+        outputTokens: (llmResult.outputTokens || 0) + (rewrittenResult.outputTokens || 0),
+        estimatedCostUsd: (llmResult.estimatedCostUsd || 0) + (rewrittenResult.estimatedCostUsd || 0),
+      };
+    }
   }
   const specialistTrace = {
     ...specialistRoutingTrace,
@@ -5949,7 +5984,7 @@ export async function handleIncomingMessage(
       : providerChainError && choice.reason
       ? `provider_fallback_contingency:${sanitizeText(choice.reason, 140)}`
       : choice.reason;
-  const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText :
+  const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText : modelLedConversation && llmResult?.responseText ? llmResult.responseText :
     choice.reason.startsWith("published_") || choice.reason.startsWith("offer_selection_required_") ||
       choice.reason === "buyer_budget_recalled" || choice.reason === "discussed_offer_recalled" || choice.reason === "documented_responsibility_fallback" || choice.reason === "documented_capability_detail"
     ? choice.responseText || ""
@@ -6947,13 +6982,13 @@ const handlerEffects: HandlerEffect[] = [];
     responseText,
     leadMemory,
   });
-  if (!appointmentReply && forcedCampaignContextReply) {
+  if (!modelLedConversation && !appointmentReply && forcedCampaignContextReply) {
     responseText = buildSafeCampaignLeadReply({
       inboundText,
       leadMemory,
       fallbackText: outboundCampaignContinuation || responseText,
     });
-  } else if (!appointmentReply && outboundCampaignContinuation) {
+  } else if (!modelLedConversation && !appointmentReply && outboundCampaignContinuation) {
     responseText = outboundCampaignContinuation;
   }
   responseText =

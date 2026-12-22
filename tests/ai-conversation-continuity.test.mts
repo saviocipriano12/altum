@@ -134,7 +134,7 @@ test("a multi-turn negotiation survives short answers, correction and meeting re
 
 test("runtime passes the actual source ID so the current turn is not replayed twice", () => {
   const source = readFileSync("lib/server/ai/agent.ts", "utf8");
-  const call = source.slice(source.indexOf("llmRun = await runConversationAgent("), source.indexOf("llmRun = await runConversationAgent(") + 450);
+  const call = source.slice(source.indexOf("conversationAgentInput = {"), source.indexOf("conversationAgentInput = {") + 450);
   assert.match(call, /inboundMessageId: messageId/);
 });
 

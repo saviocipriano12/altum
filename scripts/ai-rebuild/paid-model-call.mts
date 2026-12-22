@@ -3,20 +3,21 @@ import { EVALUATION_CANDIDATE } from "./budget.mts";
 import { developmentCorpus, corpusCaseHash } from "./corpus.mts";
 import { openMissionSpend } from "./mission-spend.mts";
 import type { EvaluationSpendLedger } from "./spend-ledger.mts";
+import { MODEL_LED_RESPONSE_FORMAT } from "../../lib/ai-model-led-conversation.ts";
 
 const ENDPOINT = "https://api.openai.com/v1/chat/completions";
 const MAX_OUTPUT = 1500;
 const MODEL_CONTEXT_LIMIT = 1_047_576;
 export const MAX_CALL_RESERVATION_MICROUSD = Math.ceil(MODEL_CONTEXT_LIMIT * EVALUATION_CANDIDATE.inputUsdPerMillion + MAX_OUTPUT * EVALUATION_CANDIDATE.outputUsdPerMillion);
 type Message = { role: "system" | "user" | "assistant"; content: string };
-export type PaidEvaluationCall = { callId: string; caseId: string; caseHash: string; syntheticData: true; messages: Message[] };
+export type PaidEvaluationCall = { callId: string; caseId: string; caseHash: string; syntheticData: true; messages: Message[]; modelLedConversation?: boolean };
 function buildRequest(input: PaidEvaluationCall) {
   const scenario = developmentCorpus().find(item => item.scenario.id === input.caseId);
   if (input.syntheticData !== true || !scenario || corpusCaseHash(scenario) !== input.caseHash) throw new Error("Somente cenario ficticio de desenvolvimento na revisao autorizada.");
   if (!Array.isArray(input.messages) || !input.messages.length || input.messages.length > 100 || input.messages.some(message =>
     !["system", "user", "assistant"].includes(message.role) || typeof message.content !== "string")) throw new Error("Mensagens de teste invalidas.");
   const body = { model: EVALUATION_CANDIDATE.model, messages: input.messages, temperature: 0.25,
-    response_format: { type: "json_object" }, max_completion_tokens: MAX_OUTPUT, n: 1, stream: false,
+    response_format: input.modelLedConversation ? MODEL_LED_RESPONSE_FORMAT : { type: "json_object" }, max_completion_tokens: MAX_OUTPUT, n: 1, stream: false,
     service_tier: "default", store: false };
   const serialized = JSON.stringify(body);
   if (Buffer.byteLength(serialized, "utf8") > 250_000) throw new Error("Contexto do lote excede limite local de teste.");
