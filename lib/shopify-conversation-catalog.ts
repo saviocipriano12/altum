@@ -116,6 +116,28 @@ export function catalogRequestText(text: string, previous: CommerceConversationC
   return `${old} ${text}`.trim();
 }
 
+/** Restore a buyer's search preferences from the already scoped transcript.
+ * These are search hints only: stock, variants and prices still require a read.
+ * In particular, an assistant's unverified "we have it" is never evidence. */
+export function restoreCatalogDiscoveryContext(previous: CommerceConversationContext | null,
+  turns: readonly { sender: string; text: string }[] = []): CommerceConversationContext | null {
+  if (!previous?.awaitingTeam) return previous;
+  let requestedText = "";
+  const noise = new Set("mandar mande enviar envie mostrar mostre mostra opcoes opcao disponiveis disponivel que vejam ver essas esses voces pra mim ja disse falei informei".split(" "));
+  for (const turn of turns.slice(-80)) {
+    if (turn.sender !== "client") continue;
+    const value = normalize(turn.text);
+    if (isProtectedCommerceTurn(turn.text) || /\b(mudar de assunto|outro assunto|nao quero mais)\b/.test(value)) { requestedText = ""; continue; }
+    if (/\b(camisas?|camisetas?|uniformes?)\b/.test(value)) { requestedText = turn.text; continue; }
+    if (!requestedText || catalogSocialReply(turn.text)) continue;
+    const meaningful = catalogSearchPhrase(turn.text).split(/\s+/).some(word => word && !noise.has(normalize(word)));
+    if (meaningful || /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl)\b/.test(value)) {
+      requestedText = catalogRequestText(turn.text, { ...previous, requestedText });
+    }
+  }
+  return requestedText ? { ...previous, requestedText: requestedText.slice(-300) } : previous;
+}
+
 export function requestsSelectedPurchaseLink(text: string, previous: CommerceConversationContext | null) {
   const intent = selectedCatalogIntent(text);
   return intent?.kind === "purchase_link" || intent?.kind === "recheck" && !intent.priceQuestion
@@ -224,6 +246,8 @@ export function applySelectedCatalogSize(context: CommerceConversationContext, v
 export function isCatalogTurn(text: string, context: CommerceConversationContext | null) {
   const value = normalize(text);
   if (isProtectedCommerceTurn(text)) return false;
+  // A reply to a pending question is part of that flow regardless of its length.
+  if (context?.awaitingTeam) return true;
   if (context?.productId && selectedCatalogIntent(text)) return true;
   return Boolean(catalogSocialReply(text)) || wantsStoreWebsite(text)
     || /\b(camisas?|camisetas?|uniformes?|produto|estoque|disponivel|disponibilidade|tamanho|preco|custa|foto|fotos|imagem|imagens|carrinho|link)\b/.test(value)
@@ -268,6 +292,11 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
   if (!context) return {};
   const value = normalize(text);
   const pending = context.pendingProducts;
+  if (pending && /^(?:tamanho\s+)?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl)[!.\s]*$/.test(value)) {
+    const requestedText = catalogRequestText(text, { ...context, awaitingTeam: true });
+    return { turn: { ...catalogTurnFallback("product_selection", `Certo, vou considerar o tamanho ${value.replace(/^tamanho\s+/, "").toUpperCase()}. Estas são as opções de modelo:\n\n${productMenu(pending)}\n\nQual delas você prefere?`),
+      context: { ...context, requestedText, awaitingWebsite: false } } };
+  }
   if (context.alternativesOffered && /\b(nenhum|nenhuma)\b|nao (gostei|quero|sao esses)/.test(value)) return {
     turn: catalogRecoveryTurn({ ...catalogTurnFallback("alternatives_declined", ""), context }, "alternatives_declined", context.requestedText || ""),
   };

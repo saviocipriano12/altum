@@ -11,7 +11,8 @@ import { runColdHandlerTurn } from "./cold-handler-turn.mts";
 export const SUPPORTED_CORPUS_HANDLER_CASES = DEVELOPMENT_HANDLER_CASE_IDS;
 
 /** Run in a dedicated process: this diagnostic temporarily replaces env/fetch. */
-export async function collectHandlerBaseline(config: { shopify?: boolean; corpusCaseId?: string; paidModel?: boolean; humanTakeover?: boolean } = {}) {
+export async function collectHandlerBaseline(config: { shopify?: boolean; corpusCaseId?: string; paidModel?: boolean; humanTakeover?: boolean;
+  catalogScenario?: { id: string; inputs: string[]; productNames: string[]; ageBeforeTurn?: Record<number, number> } } = {}) {
   const requestedCase = config.corpusCaseId ? developmentCorpus().find(item => item.scenario.id === config.corpusCaseId) : null;
   if (config.corpusCaseId && (!requestedCase || !(SUPPORTED_CORPUS_HANDLER_CASES as readonly string[]).includes(config.corpusCaseId))) {
     throw new Error("Cenario sem adaptador integral de desenvolvimento; nao executar nem substituir por outro caso.");
@@ -106,15 +107,22 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
           inventoryQuantity: 3, sellableOnlineQuantity: 3, inventoryPolicy: "DENY",
         })) } };
       const terms = [...String(body.variables?.query || "").matchAll(/title:([\p{L}\p{N}/-]+)\*/gu)].map(match => match[1].toLowerCase());
-      const titleWords = product.title.toLowerCase().split(/\s+/);
-      const matches = terms.length > 0 && terms.every(term => titleWords.some(word => word.startsWith(term)));
+      const candidates = config.catalogScenario ? config.catalogScenario.productNames.map((title, index) => ({ ...product,
+        id: `gid://shopify/Product/${901 + index}`, title, variants: { ...product.variants,
+          nodes: product.variants.nodes.map(variant => ({ ...variant, id: `gid://shopify/ProductVariant/${Number(variant.id.split('/').at(-1)) + index * 100}` })) } })) : [product];
+      const matches = candidates.filter(candidate => {
+        const fold = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+        const titleWords = fold(candidate.title).split(/\s+/);
+        return terms.length > 0 && terms.every(term => titleWords.some(word => word.startsWith(fold(term))));
+      });
+      const selectedProduct = candidates.find(candidate => candidate.id === body.variables?.id);
       // Fixture conditions are not exposure: an unmatched query returns no
       // product, even though a price/publication condition exists in the store.
       requestRecord.returnedProductIds = body.variables?.id
-        ? body.variables.id === product.id ? [product.id] : [] : matches ? [product.id] : [];
+        ? selectedProduct ? [selectedProduct.id] : [] : matches.map(candidate => candidate.id);
       return Response.json({ data: { shop: { currencyCode: "BRL", primaryDomain: { url: "https://shop.fixture.invalid" } },
-        ...(body.variables?.id ? { product: body.variables.id === product.id ? product : null }
-          : { products: { pageInfo: { hasNextPage: false }, nodes: matches ? [product] : [] } }) } });
+        ...(body.variables?.id ? { product: selectedProduct || null }
+          : { products: { pageInfo: { hasNextPage: false }, nodes: matches } }) } });
     }
     blockedNetwork.push(`${target.origin}${target.pathname}`);
     throw new Error("Rede bloqueada pelo diagnostico isolado");
@@ -198,7 +206,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
       }) as unknown as typeof dns.lookup;
       syncBuiltinESMExports();
       Object.assign(process.env, { SHOPIFY_LIVE_CATALOG_STORES: shopHost, SHOPIFY_LIVE_CATALOG_MODE: "pilot" });
-      const cases = requestedCase ? [{ id: requestedCase.scenario.id, inputs: requestedCase.scenario.turns }] : [
+      const cases = config.catalogScenario ? [config.catalogScenario] : requestedCase ? [{ id: requestedCase.scenario.id, inputs: requestedCase.scenario.turns }] : [
         { id: "purchase-link", inputs: ["Voces tem a camisa Aurora preta?", "G", "Pode mandar o link direto do produto para comprar"] },
         { id: "size-correction", inputs: ["Voces tem a camisa Aurora preta?", "G", "Na verdade GG"] },
         { id: "lookup-failure", inputs: ["Voces tem a camisa Aurora preta?", "GG", "O GG ainda tem estoque?"] },
@@ -236,6 +244,12 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
             sender: "client", type: "text", text, createdAt: new Date() });
           await adminDb.collection("ai_conversation_turns").doc(getConversationTurnDocId(tenantId, catalogChatId)).set({ tenantId, chatId: catalogChatId, latestMessageId: messageId });
           pendingResponse = "Nao tenho uma consulta confirmada para afirmar disponibilidade.";
+          const ageDays = config.catalogScenario?.ageBeforeTurn?.[index];
+          if (ageDays) {
+            const ref = adminDb.collection("chats").doc(catalogChatId), saved = (await ref.get()).data()?.commerceConversationContext;
+            if (!saved) throw new Error("Missing fictitious context before pause test");
+            await ref.update({ commerceConversationContext: { ...saved, updatedAt: new Date(Date.now() - ageDays * 86_400_000).toISOString() } });
+          }
           if (config.humanTakeover && index === 1) {
             await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, catalogChatId)).set({ aiEnabled: false, humanOwnerUserId: "synthetic-seller" }, { merge: true });
             const observation = await enqueueConversationCommercialObservation({ tenantId, chatId: catalogChatId, messageId, source: "qa_human_takeover" });

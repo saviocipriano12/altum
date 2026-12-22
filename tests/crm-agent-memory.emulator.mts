@@ -7,6 +7,8 @@ const {getUnambiguousConversationLead:target,matchesConversationCommercialFence:
 const {loadInboundEnrichmentSource:load,commitInboundMessageEnrichment:commit}=await import("../lib/server/ai/inbound-enrichment-write.ts");
 const {enrichInboundMessageForAgent:enrich}=await import("../lib/server/ai/multimodal.ts");
 const {handleIncomingMessage}=await import("../lib/server/ai/agent.ts");
+const {summarizeLeadMemoryForAgent,summarizeRuntimeStateForAgent}=await import("../lib/server/ai/agent.ts");
+const {upsertConversationRuntimeState,getConversationRuntimeState}=await import("../lib/server/ai/runtime-state.ts");
 const { resumeHandlerEffects } = await import("../lib/server/ai/handler-continuation.ts");
 const tenantId=`qa_agent_memory_${Date.now()}`,foreign=`${tenantId}_foreign`;let sequence=0,externalAttempts=0;
 const originalFetch=globalThis.fetch;
@@ -29,6 +31,23 @@ async function fixture(type="text",longId=false){
   const addPurchase=async()=>{const other=adminDb.collection("leads").doc(`${id}_purchase`);await other.set({tenantId,recordKind:"opportunity",contactId:person.id});await person.update({leadIds:[lead.id,other.id]});};
   return {lead,person,chat,message,memory,input,fence,source,row,capture,memoryInput,addPurchase};
 }
+
+test("long business-independent memory survives persistence, dense metadata and a model-free follow-up", async () => {
+  const f = await fixture();
+  const note = `${"Preferências e combinados do cliente, com referência ao atendimento. ".repeat(12)}Só pode comparecer às quintas depois das 16h; não oferecer horários pela manhã.`;
+  const saved = await save({ ...f.memoryInput, memorySummary: note }); assert.equal(saved.applied, true);
+  const memory = await read(tenantId, f.lead.id); assert.equal(memory?.memorySummary, note);
+  const leadPrompt = summarizeLeadMemoryForAgent({ ...memory!, attributionSource: "campanha", attributionCampaign: "origem", lastOutboundCampaignName: "Contato",
+    budgetBand: "R$ 3 mil", urgency: "este mês", decisionMaker: "cliente", recommendedOffer: "avaliação", preferredName: "Pessoa", leadTone: "direto", activeTopic: "agenda" });
+  assert.ok(leadPrompt.includes("quintas depois das 16h"));
+  const common = { tenantId, chatId: f.chat.id, leadId: f.lead.id, inboundText: f.row.text, decision: "respond" as const, reason: "fictional-memory", conversationFence: f.fence,
+    sourceMessageId: f.message.id, sourceOccurredAtMs: Date.now() };
+  await upsertConversationRuntimeState({ ...common, memorySummary: note });
+  await upsertConversationRuntimeState({ ...common, inboundText: "Pode continuar", memorySummary: null });
+  const runtime = await getConversationRuntimeState(tenantId, f.chat.id, f.fence);
+  assert.equal(runtime?.memorySummary, note);
+  assert.ok(summarizeRuntimeStateForAgent(runtime).includes("quintas depois das 16h"));
+});
 
 test("a current memory observation records its parent generation and complete 240-character evidence id",async()=>{
   const f=await fixture("text",true);assert.equal((await save(f.memoryInput)).applied,true);const raw=(await f.memory.get()).data()!;assert.ok(raw.leadGeneration.isEqual(f.fence.leadGeneration));assert.equal(raw.relationshipUpdate.sourceMessageId,f.message.id);

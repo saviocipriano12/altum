@@ -412,7 +412,7 @@ export async function upsertConversationRuntimeState(input: {
     if (snap.exists && (!matchesRuntimeParent(snap.data()!, scope, input.tenantId, input.chatId) || !snap.data()?.chatGeneration &&
         (snap.createTime!.seconds < scope.chat.createTime!.seconds || snap.createTime!.seconds === scope.chat.createTime!.seconds && snap.createTime!.nanoseconds < scope.chat.createTime!.nanoseconds)))
       return { applied: false, reason: "context_changed" as const };
-    const previous = snap.exists ? (snap.data() as { stage?: AltumConversationStage; lastSourceOccurredAtMs?: number }) : null;
+    const previous = snap.exists ? (snap.data() as AltumConversationRuntimeState & { lastSourceOccurredAtMs?: number }) : null;
     if (Number(previous?.lastSourceOccurredAtMs || 0) > occurredAtMs) {
       return { applied: false, reason: "out_of_order" as const };
     }
@@ -441,7 +441,7 @@ export async function upsertConversationRuntimeState(input: {
       responseGoal: cleanText(input.responseGoal, 80) || null,
       objectionType: cleanText(input.objectionType, 80) || null,
       turnGoal: cleanText(input.turnGoal, 140) || null,
-      memorySummary: cleanText(input.memorySummary, 260) || null,
+      memorySummary: cleanText(input.memorySummary, 4000) || cleanText(previous?.memorySummary, 4000) || null,
       summary: cleanText(input.summary, 260) || null,
       lastDecision: input.decision,
       lastReason: cleanText(input.reason, 180) || null,
@@ -520,7 +520,7 @@ export async function upsertLeadMemory(input: {
   const openQuestion = extractQuestion(input.openQuestion || "");
   const conversationMaturity =
     cleanText(input.conversationMaturity, 80) || inferConversationMaturity(undefined, input.nextAction || null);
-  const memorySummary = cleanText(input.memorySummary, 260);
+  const memorySummary = cleanText(input.memorySummary, 4000);
 
   const normalizedFields = Object.fromEntries(
     Object.entries(safeFields)
@@ -652,7 +652,7 @@ export async function getConversationRuntimeState(tenantId: string, chatId: stri
     responseGoal: cleanText(data.responseGoal, 80) || null,
     objectionType: cleanText(data.objectionType, 80) || null,
     turnGoal: cleanText(data.turnGoal, 140) || null,
-    memorySummary: cleanText(data.memorySummary, 260) || null,
+    memorySummary: cleanText(data.memorySummary, 4000) || null,
     summary: cleanText(data.summary, 260) || null,
     lastDecision: cleanText(data.lastDecision, 80) || null,
     lastReason: cleanText(data.lastReason, 180) || null,
@@ -797,7 +797,7 @@ export async function getLeadMemory(tenantId: string, leadId: string, identityKe
     sellerNextMove: analysisNeedsRefresh ? null : cleanText(data.sellerNextMove, 260) || cleanText(leadData.aiSellerNextMove, 260) || null,
     materialToSend: analysisNeedsRefresh ? null : cleanText(data.materialToSend, 260) || cleanText(leadData.aiMaterialToSend, 260) || null,
     proposalOutline: analysisNeedsRefresh ? null : cleanText(data.proposalOutline, 520) || cleanText(leadData.aiProposalOutline, 520) || null,
-    memorySummary: analysisNeedsRefresh ? null : cleanText(data.memorySummary, 260) || null,
+    memorySummary: analysisNeedsRefresh ? null : cleanText(data.memorySummary, 4000) || null,
     summary: analysisNeedsRefresh ? null : cleanText(data.summary, 260) || null,
     preferredName: factValue("preferredName", data.preferredName) || null,
     leadTone: factValue("leadTone", data.leadTone) || null,

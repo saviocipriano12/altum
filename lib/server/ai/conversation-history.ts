@@ -1,10 +1,10 @@
 import { Timestamp, type DocumentSnapshot, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
-import { conversationDeliveryStatus, isConversationReplyTurn } from "./conversation-context";
+import { CONVERSATION_HISTORY_TURNS, conversationDeliveryStatus, isConversationReplyTurn } from "./conversation-context";
 import { messageInCommercialTarget, readMatchingCommercialFenceTarget, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { messageInRelationshipTarget, readMatchingRelationshipFenceTarget, type ConversationRelationshipFence, type RelationshipConversationTarget } from "@/lib/server/crm/conversation-relationship-context";
 
-const HISTORY_LIMIT = 24;
+const HISTORY_LIMIT = CONVERSATION_HISTORY_TURNS;
 const PAGE_SIZE = 75;
 const MAX_PAGES = 4;
 

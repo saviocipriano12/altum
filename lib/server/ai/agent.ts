@@ -539,9 +539,11 @@ function chooseConversationalReply(input: {
   return llmResponse || fallbackResponse;
 }
 
-function summarizeRuntimeStateForAgent(runtimeState: AltumConversationRuntimeState | null) {
+export function summarizeRuntimeStateForAgent(runtimeState: AltumConversationRuntimeState | null) {
   if (!runtimeState) return "";
   return [
+    runtimeState.memorySummary ? `memoria da conversa (referencia, conferir no historico): ${runtimeState.memorySummary}` : "",
+    runtimeState.summary ? `resumo do que ja ficou claro: ${runtimeState.summary}` : "",
     runtimeState.preferredName ? `nome preferido do lead: ${runtimeState.preferredName}` : "",
     runtimeState.leadTone ? `tom atual do lead: ${runtimeState.leadTone}` : "",
     runtimeState.activeTopic ? `assunto vivo da conversa: ${runtimeState.activeTopic}` : "",
@@ -549,14 +551,12 @@ function summarizeRuntimeStateForAgent(runtimeState: AltumConversationRuntimeSta
     runtimeState.lastOutboundText ? `sua ultima fala foi: ${sanitizeText(runtimeState.lastOutboundText, 120)}` : "",
     runtimeState.pendingQuestion ? `ultima pergunta feita e ainda viva: ${runtimeState.pendingQuestion}` : "",
     runtimeState.lastLeadQuestion ? `ultima pergunta do lead: ${runtimeState.lastLeadQuestion}` : "",
-    runtimeState.summary ? `resumo curto do que ja ficou claro: ${runtimeState.summary}` : "",
   ]
     .filter(Boolean)
-    .slice(0, 6)
-    .join(" | ");
+    .join(" | ").slice(0, 6000);
 }
 
-function summarizeLeadMemoryForAgent(leadMemory: AltumLeadMemory | null) {
+export function summarizeLeadMemoryForAgent(leadMemory: AltumLeadMemory | null) {
   if (!leadMemory) return "";
   const relationshipEvidence = relationshipFactsForPrompt(leadMemory.relationshipState || null);
   const campaignOfferName = cleanLeadFacingCampaignText(leadMemory.campaignOfferName, 180);
@@ -568,6 +568,8 @@ function summarizeLeadMemoryForAgent(leadMemory: AltumLeadMemory | null) {
     .map((item) => cleanLeadFacingCampaignText(item, 80))
     .filter(Boolean);
   return [
+    leadMemory.memorySummary ? `memoria viva (referencia, conferir no historico): ${leadMemory.memorySummary}` : "",
+    leadMemory.summary ? `resumo: ${leadMemory.summary}` : "",
     leadMemory.recommendedOffer ? `oferta sugerida anteriormente: ${leadMemory.recommendedOffer}` : "",
     leadMemory.budgetBand ? `orcamento registrado: ${leadMemory.budgetBand}` : "",
     leadMemory.urgency ? `prazo ou urgencia registrados: ${leadMemory.urgency}` : "",
@@ -618,12 +620,9 @@ function summarizeLeadMemoryForAgent(leadMemory: AltumLeadMemory | null) {
     leadMemory.personalizedPlan ? `plano sugerido: ${leadMemory.personalizedPlan}` : "",
     leadMemory.sellerNextMove ? `proximo passo recomendado: ${leadMemory.sellerNextMove}` : "",
     leadMemory.materialToSend ? `material recomendado: ${leadMemory.materialToSend}` : "",
-    leadMemory.memorySummary ? `memoria viva: ${leadMemory.memorySummary}` : "",
-    leadMemory.summary ? `resumo: ${leadMemory.summary}` : "",
   ]
     .filter(Boolean)
-    .slice(0, 12)
-    .join(" | ");
+    .join(" | ").slice(0, 6000);
 }
 
 function buildPersistentConversationSummary(input: {
@@ -5407,8 +5406,9 @@ export async function handleIncomingMessage(
   const kbDocs = knowledge.docs;
   const verifyPublishedPrice = (replyText: string, observedBuyerBudget?: string | null, source = knowledge) => verifyPublishedCatalogReplyPrice({ inboundText, replyText, observedBuyerBudget,
     facts: source.facts, complete: source.complete && Date.now() - source.readAt <= PUBLISHED_PRICE_MAX_AGE_MS });
-  // Keep the prompt bounded; the larger, equally scoped read is evidence for historical recall only.
-  const conversation = asksForOwnBudgetInContext(inboundText) || asksForDiscussedOfferRecall(inboundText) ? conversationHistory.slice(-24) : conversationHistory;
+  // All specialists share the same source-bounded evidence; the provider's
+  // context selector applies the character budget without a second 24-turn cut.
+  const conversation = conversationHistory;
   const retrievedContext = conversationFence;
   if (retrievedContext && !await adminDb.runTransaction(
     tx => matchesConversationCommercialFence(tx, retrievedContext),
@@ -5594,9 +5594,12 @@ export async function handleIncomingMessage(
   const catalogCommercialSelectionId = chatData.commercialContext && typeof chatData.commercialContext === "object"
     && "id" in chatData.commercialContext && typeof chatData.commercialContext.id === "string"
     ? chatData.commercialContext.id : undefined;
+  const catalogSourceIndex = conversation.findIndex(turn => turn.id === messageId);
+  const catalogPreviousMessages = catalogSourceIndex >= 0 ? conversation.slice(0, catalogSourceIndex) : [];
   let liveCatalogTurn = confirmedTeamHandoff || appointmentChange || customerSetsTiming ? null : await lookupConversationCatalog({
     tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
     inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
+    previousMessages: catalogPreviousMessages,
     hasReplied: conversation.some((item) => item.sender === "agent"),
     allowSemanticRetry: shouldUseProviderLlm,
     campaignOffer: effectiveLeadMemory?.campaignOfferName,
@@ -5724,6 +5727,7 @@ export async function handleIncomingMessage(
     liveCatalogTurn = await lookupConversationCatalog({
       tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
       inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
+      previousMessages: catalogPreviousMessages,
       hasReplied: conversation.some((item) => item.sender === "agent"),
       resetTopic: turnPolicy.resetCommercialTopic, interpretation: proposedCatalogSearch, finalAttempt: true,
       allowedTools: specialistExecution.taskKind === "human_handoff" ? [] : specialistExecution.allowedTools,

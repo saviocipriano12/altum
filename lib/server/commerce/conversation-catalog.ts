@@ -11,7 +11,7 @@ import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalog
   usableCommerceContext, selectedCatalogIntent, applySelectedCatalogSize, isLiveCatalogPilotAllowed, catalogFollowup, catalogSocialReply, wantsStoreWebsite,
   welcomeCatalogTurn, resolveStoreWebsite, acceptedCatalogInterpretation, isProtectedCommerceTurn,
   catalogAlternativePhrase, catalogRecoveryTurn, productDisplayName, catalogDiscoveryTurn, catalogRequestText, requestsSelectedPurchaseLink,
-  type CommerceConversationTurn, type CommerceConversationContext } from "@/lib/shopify-conversation-catalog";
+  restoreCatalogDiscoveryContext, type CommerceConversationTurn, type CommerceConversationContext } from "@/lib/shopify-conversation-catalog";
 
 // Explicit store allowlist for the pilot. No new behavior for other companies.
 export async function lookupConversationCatalog(input: {
@@ -19,6 +19,8 @@ export async function lookupConversationCatalog(input: {
   inboundText: string; context?: unknown; campaignOffer?: string | null;
   allowedTools: readonly string[]; resetTopic?: boolean; preview?: boolean;
   hasReplied?: boolean;
+  // Must be the tenant/lead/source-bounded history, excluding the current turn.
+  previousMessages?: readonly { sender: string; text: string }[];
   interpretation?: unknown; allowSemanticRetry?: boolean; finalAttempt?: boolean;
   // Trusted tenant settings, never a value supplied by a contact or model.
   rollout?: AiConversationRollout;
@@ -28,12 +30,12 @@ export async function lookupConversationCatalog(input: {
   const recent = input.resetTopic ? null : usableCommerceContext(input.context);
   const referentialIntent = selectedCatalogIntent(input.inboundText);
   let purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, null);
-  // Recover a selected item after days only when the customer explicitly
-  // refers to it and the stored choice belongs to this lead. Volatile stock,
-  // price and publication must still come from a fresh provider lookup.
-  const durable = !recent && !input.resetTopic && referentialIntent && referentialIntent.kind !== "recheck" && !purchaseLinkRequested && input.leadId
+  // A greeting after a pause must not erase the buyer's stored preferences.
+  // Only same-lead/selection references survive; every commercial claim still
+  // requires a fresh provider lookup before a product or link can be offered.
+  const durable = !recent && !input.resetTopic && (referentialIntent || catalogSocialReply(input.inboundText)) && input.leadId
     ? usableCommerceContext(input.context, Date.now(), 90 * 86_400_000) : null;
-  const candidate = recent || (durable?.productId && durable.leadId === input.leadId ? durable : null);
+  const candidate = recent || (durable && (durable.productId || durable.pendingProducts || durable.discovery) && durable.leadId === input.leadId ? durable : null);
   const previous = candidate && (
     candidate.leadId && candidate.leadId !== input.leadId
     || candidate.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
@@ -58,7 +60,7 @@ export async function lookupConversationCatalog(input: {
   try { await assertTenantModule(input.tenantId, "commerce"); } catch { return exclusiveTest ? unavailable() : null; }
   if (connections.length !== 1 || snap.size === 20) return catalogTurnFallback("store_selection", "Há mais de uma loja possível. De qual loja e modelo você quer saber?");
   const connection = connections[0];
-  const compatiblePrevious = previous?.connectionId === connection.id ? previous : null;
+  const compatiblePrevious = restoreCatalogDiscoveryContext(previous?.connectionId === connection.id ? previous : null, input.previousMessages);
   const present = (turn: CommerceConversationTurn) => welcomeCatalogTurn(turn, input.hasReplied !== false);
   const social = catalogSocialReply(input.inboundText);
   if (social) return { ...catalogTurnFallback("social", social), decision: "respond", context: compatiblePrevious || {

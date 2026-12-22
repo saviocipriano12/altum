@@ -2,6 +2,7 @@
 export type ContextTurn = { id: string; text: string; sender: "agent" | "client" | "system"; deliveryStatus?: string | null };
 
 type DeliveryTurn = Pick<ContextTurn, "sender" | "deliveryStatus">;
+export const CONVERSATION_HISTORY_TURNS = 80;
 
 export function conversationDeliveryStatus(data: { status?: unknown; deliveryStatus?: unknown }) {
   const status = typeof data.status === "string" ? data.status.trim().toLowerCase() : "";
@@ -42,7 +43,7 @@ export function selectConversationContext(turns: readonly ContextTurn[], current
   const candidates = previousTurns.filter(turn => turn.text.trim() && !isUndeliveredConversationTurn(turn));
   const selected: ContextTurn[] = [];
   let characters = 0;
-  for (const turn of candidates.slice(-24).reverse()) {
+  for (const turn of candidates.slice(-CONVERSATION_HISTORY_TURNS).reverse()) {
     const text = boundedConversationText(turn.text);
     if (characters + text.length > 24000) break;
     selected.unshift({ ...turn, text }); characters += text.length;
