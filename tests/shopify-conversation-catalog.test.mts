@@ -237,7 +237,7 @@ test("missing item/stock offers alternatives without inventing a replacement", (
   assert.match(sold.responseText, /outro modelo/);
   assert.equal(sold.context?.awaitingAlternative, true);
   const available = resolveCatalogConversation({ catalog: catalog(), inboundText: "G", now });
-  assert.equal(usableCommerceContext(available.context, now)?.awaitingWebsite, true);
+  assert.equal(usableCommerceContext(available.context, now)?.awaitingPurchaseLink, true);
 });
 
 test("only fresh Shopify primary domain becomes a browsing link, never a checkout claim", () => {

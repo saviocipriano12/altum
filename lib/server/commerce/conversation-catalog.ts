@@ -10,7 +10,8 @@ import { shopifyConnectionLease, assertShopifyConnectionLease } from "./shopify-
 import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalogConversation,
   usableCommerceContext, selectedCatalogIntent, applySelectedCatalogSize, isLiveCatalogPilotAllowed, catalogFollowup, catalogSocialReply, wantsStoreWebsite,
   welcomeCatalogTurn, resolveStoreWebsite, acceptedCatalogInterpretation, isProtectedCommerceTurn,
-  catalogAlternativePhrase, catalogRecoveryTurn, productDisplayName, type CommerceConversationTurn, type CommerceConversationContext } from "@/lib/shopify-conversation-catalog";
+  catalogAlternativePhrase, catalogRecoveryTurn, productDisplayName, catalogDiscoveryTurn, catalogRequestText, requestsSelectedPurchaseLink,
+  type CommerceConversationTurn, type CommerceConversationContext } from "@/lib/shopify-conversation-catalog";
 
 // Explicit store allowlist for the pilot. No new behavior for other companies.
 export async function lookupConversationCatalog(input: {
@@ -26,7 +27,7 @@ export async function lookupConversationCatalog(input: {
   if (!input.preview && process.env.SHOPIFY_LIVE_CATALOG_MODE !== "live" && !input.chatId) return null;
   const recent = input.resetTopic ? null : usableCommerceContext(input.context);
   const referentialIntent = selectedCatalogIntent(input.inboundText);
-  const purchaseLinkRequested = referentialIntent?.kind === "purchase_link";
+  let purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, null);
   // Recover a selected item after days only when the customer explicitly
   // refers to it and the stored choice belongs to this lead. Volatile stock,
   // price and publication must still come from a fresh provider lookup.
@@ -63,8 +64,12 @@ export async function lookupConversationCatalog(input: {
   if (social) return { ...catalogTurnFallback("social", social), decision: "respond", context: compatiblePrevious || {
     connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
   } };
+  const requestText = catalogRequestText(input.inboundText, compatiblePrevious);
+  const discovery = catalogDiscoveryTurn(input.inboundText, compatiblePrevious, connection.id);
+  if (discovery && !wantsStoreWebsite(input.inboundText)) return present(discovery);
+  purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, compatiblePrevious);
   const websiteRequested = wantsStoreWebsite(input.inboundText)
-    || Boolean(compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
+    || Boolean(!purchaseLinkRequested && compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
   const followup = catalogFollowup(input.inboundText, compatiblePrevious || {
     connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
   });
@@ -74,7 +79,7 @@ export async function lookupConversationCatalog(input: {
     ? selectedCatalogIntent(input.inboundText) : null;
   const revisedSelection = compatiblePrevious && selectionIntent?.kind === "size"
     ? applySelectedCatalogSize(compatiblePrevious, selectionIntent.value, new Date().toISOString()) : compatiblePrevious;
-  const phrase = followup.productId ? "" : interpretedQuery || followup.query || catalogSearchPhrase(input.inboundText);
+  const phrase = followup.productId ? "" : interpretedQuery || followup.query || catalogSearchPhrase(requestText);
   // A campaign supplies a search hint only, never evidence of a product match.
   const query = phrase || (!compatiblePrevious ? catalogSearchPhrase(input.campaignOffer || "") : "");
   if (!query && !compatiblePrevious?.productId && !followup.productId && !websiteRequested) return present(catalogTurnFallback("product_required", "Qual é o modelo da camisa e a temporada que você procura?"));
@@ -115,7 +120,7 @@ export async function lookupConversationCatalog(input: {
     }
     const oldRequest = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i.test(input.inboundText)
       ? (compatiblePrevious?.requestedText || "").replace(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/gi, "") : compatiblePrevious?.requestedText || "";
-    const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : input.inboundText;
+    const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : requestText;
     const turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection, purchaseLinkRequested });
     if (turn.reason === "shopify_live_purchase_link") {
       const lease = shopifyConnectionLease(connection.id, data);
@@ -132,7 +137,7 @@ export async function lookupConversationCatalog(input: {
     if (aliasResolution && !catalog.products.length) return present({ ...turn, decision: "ask_more",
       status: "alias_unresolved", reason: "shopify_live_alias_unresolved", verifiedPrice: false, verifiedInventory: false,
       needsInterpretation: Boolean(input.allowSemanticRetry && !input.finalAttempt),
-      responseText: "Não consegui relacionar esse nome a um produto da loja agora. Você sabe o nome como aparece no catálogo ou prefere que um vendedor confira?" });
+      responseText: "Ainda não localizei essa referência na loja. Pode descrever o modelo que você procura?" });
     if (!catalog.productsComplete && !catalog.products.length) return present(catalogRecoveryTurn(turn, "search_incomplete", query));
     if (catalog.productsComplete && !catalog.products.length && input.allowSemanticRetry && !input.finalAttempt) return { ...turn, needsInterpretation: true };
     if (turn.alternateSizes?.length) return present(turn);
