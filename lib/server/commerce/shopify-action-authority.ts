@@ -11,6 +11,7 @@ import { normalizeOutboundTemplate } from "@/lib/server/chat-outbound-template";
 import { createChatOutboundIdentity } from "@/lib/server/chat-outbound-idempotency";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
 import { equivalentShopifyOrderIds, readBusinessShopifyOrder } from "@/lib/shopify-order-identity";
+import { isAiConversationInTestScope, normalizeAiConversationRollout } from "@/lib/ai-conversation-rollout";
 
 export class EcommerceActionAuthorizationError extends Error {
   constructor(reason: string) { super(`ECOMMERCE_AUTHORITY_${reason}`); this.name = "EcommerceActionAuthorizationError"; }
@@ -136,6 +137,10 @@ export async function validateEcommerceDeliveryAuthority(tx: FirebaseFirestore.T
     if (plan && (!Array.isArray(plan.actions) || !plan.actions.some((entry: { id: string; fingerprint: string }) => entry.id === guard.actionId && entry.fingerprint === guard.actionFingerprint))) throw new Error("PLAN_CHANGED");
     if (guard.automatic) {
       const settings = (await tx.get(adminDb.collection("tenant_settings").doc(tenantId))).data();
+      // Automatic purchase messages share the company's AI pause and exact-chat
+      // test restriction. This guard also runs at the final provider-start fence.
+      if (settings?.ai?.enabled === false || settings?.ai?.responsePaused === true) throw new Error("COMPANY_AI_PAUSED");
+      if (!isAiConversationInTestScope({ rollout: normalizeAiConversationRollout(settings?.ai?.rollout), tenantId, chatId })) throw new Error("OUTSIDE_AI_TEST_SCOPE");
       const automation = normalizeEcommerceAutomationSettings(settings?.ecommerceAutomation), selected = automationTemplateForAction(automation, action.type);
       const decision = decideEcommerceAgentExecution({ rollout: automation.agent, tenantId, actionId: guard.actionId, subjectKey: action.externalId || action.leadId,
         templateEnabled: Boolean(selected?.enabled), hasTemplate: Boolean(selected?.templateName), hasPhone: Boolean(action.customerPhone) });

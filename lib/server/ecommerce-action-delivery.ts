@@ -109,7 +109,13 @@ export async function deliverEcommerceActionTemplate(input: {
   if (job.data()?.tenantId !== input.tenantId || job.data()?.chatId !== pinned.chatId || message.data()?.tenantId !== input.tenantId || message.data()?.chatId !== pinned.chatId) throw new Error("Recibo ecommerce fora do tenant.");
   if (job.data()?.status !== "completed") {
     if (job.data()?.status === "dead_letter") {
-      if (String(job.data()?.error || "").startsWith("ECOMMERCE_AUTHORITY_")) throw new EcommerceActionAuthorizationError("DELIVERY_BLOCKED");
+      // A terminal preflight denial on an accepted Shopify job is final too
+      // (including a missing guard being rejected as an invalid human send).
+      // Retrying the same immutable job cannot restore its authority.
+      if (String(job.data()?.error || "").startsWith("ECOMMERCE_AUTHORITY_") ||
+          (pinned.ecommerceAuthority && !job.data()?.providerAttemptStartedAt)) {
+        throw new EcommerceActionAuthorizationError("DELIVERY_BLOCKED");
+      }
       throw new Error(String(job.data()?.error || "Envio ecommerce bloqueado."));
     }
     throw new EcommerceDeliveryPendingError(accepted.jobId, pinned.chatId);

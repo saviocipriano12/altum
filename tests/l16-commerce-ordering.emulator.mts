@@ -207,4 +207,39 @@ test('L16 turn malformed resource cursor is evidence to review, never authority 
  Object.assign(d,{f,before,response,after});assert.equal(response.body.requiresReconciliation,true);assert.deepEqual(business(after),business(before));assert.deepEqual(after.commerce_resource_state_internal,before.commerce_resource_state_internal);
 }));
 
+test("cancelled paid Shopify order closes pending actions and cannot be revived by an older paid snapshot", () => evidence("cancelled-paid-replay", async detail => {
+  const fixture = await commerceFixture("cancelled_paid_replay");
+  const paidOrder = order(fixture, { created_at: time(1), updated_at: time(20) });
+  assert.equal((await sendCommerce(fixture, "orders/paid", paidOrder)).status, 200);
+  const cancelledOrder = { ...paidOrder, updated_at: time(40), cancelled_at: time(40) };
+  const cancelled = await sendCommerce(fixture, "orders/cancelled", cancelledOrder);
+  const replay = await sendCommerce(fixture, "orders/cancelled", cancelledOrder, cancelled.delivery);
+  const stale = await sendCommerce(fixture, "orders/paid", { ...paidOrder, updated_at: time(30) });
+  const current = await commerceState(fixture);
+  Object.assign(detail, { fixture, cancelled, replay, stale, current });
+  assert.equal(cancelled.status, 200); assert.equal(replay.status, 200); assert.equal(stale.status, 200);
+  assert.equal(current.ecommerce_orders[0].journeyState, "cancelled");
+  assert.equal(current.ecommerce_customers[0].totalOrders, 0);
+  assert.equal(current.ecommerce_customers[0].lifetimeValue, 0);
+  assert.equal(current.leads[0].pipelineStage, "perdido");
+  assert.equal(current.ecommerce_commercial_actions.some((action: {status: string}) => action.status === "pending"), false);
+}));
+
+test("partial Shopify refund preserves a single purchase without creating another purchase confirmation", () => evidence("partial-refund-replay", async detail => {
+  const fixture = await commerceFixture("partial_refund_replay");
+  const paidOrder = order(fixture, { created_at: time(1), updated_at: time(20) });
+  assert.equal((await sendCommerce(fixture, "orders/paid", paidOrder)).status, 200);
+  const partial = { ...paidOrder, updated_at: time(40), financial_status: "partially_refunded" };
+  const response = await sendCommerce(fixture, "orders/updated", partial);
+  const before = await commerceState(fixture);
+  const replay = await sendCommerce(fixture, "orders/updated", partial, response.delivery);
+  const after = await commerceState(fixture);
+  Object.assign(detail, { fixture, response, replay, before, after });
+  assert.equal(response.status, 200); assert.equal(replay.status, 200);
+  assert.equal(after.ecommerce_orders[0].journeyState, "partially_refunded");
+  assert.equal(after.ecommerce_customers[0].totalOrders, 1);
+  assert.equal(after.ecommerce_commercial_actions.filter((action: {type: string}) => action.type === "purchase_confirmation").length, 1);
+  assert.deepEqual(business(after), business(before));
+}));
+
 after(async()=>{await adminDb.terminate();});

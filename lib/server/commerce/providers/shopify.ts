@@ -119,6 +119,7 @@ function orderPayload(order: Record<string, unknown>) {
     name: order.name,
     created_at: order.createdAt,
     updated_at: order.updatedAt,
+    cancelled_at: order.cancelledAt || null,
     financial_status: order.displayFinancialStatus,
     fulfillment_status: order.displayFulfillmentStatus,
     total_price: money.amount,
@@ -289,7 +290,7 @@ export const shopifyProvider: CommerceProvider = {
         nodes { id updatedAt title descriptionHtml productType tags status featuredMedia { preview { image { url } } } variants(first: 50) { pageInfo { hasNextPage } nodes { id sku price inventoryQuantity sellableOnlineQuantity inventoryPolicy availableForSale } } }
       }
       orders(first: ${Math.min(pageSize, 30)}, sortKey: UPDATED_AT, reverse: true) {
-        nodes { id name createdAt updatedAt displayFinancialStatus displayFulfillmentStatus totalPriceSet { shopMoney { amount currencyCode } } customer { id displayName email phone } shippingAddress { phone } customerJourneySummary { firstVisit { source landingPage referrerUrl utmParameters { source medium campaign content term } } lastVisit { source landingPage referrerUrl utmParameters { source medium campaign content term } } } fulfillments(first: 10) { trackingInfo(first: 10) { number url } } lineItems(first: 50) { nodes { name quantity sku product { id } originalUnitPriceSet { shopMoney { amount } } } } }
+        nodes { id name createdAt updatedAt cancelledAt displayFinancialStatus displayFulfillmentStatus totalPriceSet { shopMoney { amount currencyCode } } customer { id displayName email phone } shippingAddress { phone } customerJourneySummary { firstVisit { source landingPage referrerUrl utmParameters { source medium campaign content term } } lastVisit { source landingPage referrerUrl utmParameters { source medium campaign content term } } } fulfillments(first: 10) { trackingInfo(first: 10) { number url } } lineItems(first: 50) { nodes { name quantity sku product { id } originalUnitPriceSet { shopMoney { amount } } } } }
       }
     }`);
     const products = nodes(data.products);

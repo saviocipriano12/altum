@@ -61,6 +61,24 @@ test("automatic Shopify actions respect an existing human pause in their target 
   assert.equal(state.aiEnabled, false); assert.equal(state.humanOwnerUserId, "qa-human");
 });
 
+for (const scope of ["allowed", "other_chat", "other_tenant", "malformed", "paused", "disabled"]) {
+  test(`automatic Shopify purchase confirmation respects company AI scope: ${scope}`, async () => {
+    const input = await fixture(`pilot-${scope}`), sentBefore = sends.length;
+    const exclusiveTest = scope === "malformed" ? null : {
+      tenantId: scope === "other_tenant" ? "fictional-other-company" : tenantId,
+      chatIds: [scope === "other_chat" ? "fictional-other-conversation" : input.chatId],
+    };
+    await adminDb.collection("tenant_settings").doc(tenantId).update({ ai: {
+      enabled: scope !== "disabled", responsePaused: scope === "paused", rollout: { exclusiveTest },
+    } });
+    await input.call();
+    assert.deepEqual(sends.slice(sentBefore), scope === "allowed" ? [input.phone] : []);
+    const orders = await adminDb.collection("ecommerce_orders").where("tenantId", "==", tenantId).where("connectionId", "==", input.connectionId).get();
+    assert.equal(orders.size, 1, "The AI restriction must not prevent order reconciliation");
+    assert.equal(orders.docs[0].data().paymentStatus, "paid");
+  });
+}
+
 async function afterEnqueue(chatId: string, callback: (job: FirebaseFirestore.QueryDocumentSnapshot) => Promise<void>) {
   const { WriteBatch } = await import("firebase-admin/firestore"), originalCommit = WriteBatch.prototype.commit;
   let injected = false;
@@ -76,13 +94,15 @@ async function afterEnqueue(chatId: string, callback: (job: FirebaseFirestore.Qu
   return { restore: () => interceptor.mock.restore(), injected: () => injected };
 }
 
-for (const change of ["configuration", "connection", "human", "guard_removed", "recipient", "business_state"]) test(`queued automatic delivery revalidates ${change} before its provider attempt`, async () => {
+for (const change of ["configuration", "connection", "human", "guard_removed", "recipient", "business_state", "test_scope", "company_pause"]) test(`queued automatic delivery revalidates ${change} before its provider attempt`, async () => {
   const input = await fixture(`queued-${change}`), sentBefore = sends.length;
   let boundActionId = "";
   const hook = await afterEnqueue(input.chatId, async job => {
     boundActionId = job.data().ecommerceAuthority.actionId;
     const { FieldValue } = await import("firebase-admin/firestore");
     if (change === "configuration") await adminDb.collection("tenant_settings").doc(tenantId).update({ "ecommerceAutomation.agent.mode": "off" });
+    if (change === "test_scope") await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.rollout.exclusiveTest": { tenantId, chatIds: ["fictional-other-chat"] } });
+    if (change === "company_pause") await adminDb.collection("tenant_settings").doc(tenantId).update({ "ai.responsePaused": true });
     if (change === "connection") await adminDb.collection("ecommerce_connections").doc(input.connectionId).update({ status: "paused" });
     if (change === "human") await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, input.chatId)).set({ tenantId, chatId: input.chatId, aiEnabled: false, humanOwnerUserId: "qa-human-late" });
     if (change === "guard_removed") await job.ref.update({ ecommerceAuthority: FieldValue.delete() });
@@ -100,7 +120,7 @@ for (const change of ["configuration", "connection", "human", "guard_removed", "
     assert.equal(jobs.size, 1); assert.equal(jobs.docs[0].data().status, "dead_letter"); assert.equal(jobs.docs[0].data().providerAttemptStartedAt, undefined);
     const actionId = jobs.docs[0].data().ecommerceAuthority?.actionId || boundActionId;
     if (actionId) { const action = (await adminDb.collection("ecommerce_commercial_actions").doc(actionId).get()).data()!;
-      assert.equal(action.policyBlocked, true); assert.equal(action.status, "failed"); assert.equal(action.sendAttempts, 0); assert.equal(action.nextAttemptAt, null); }
+      assert.equal(action.policyBlocked, true, JSON.stringify({ status: action.status, lastSendError: action.lastSendError, sendAttempts: action.sendAttempts })); assert.equal(action.status, "failed"); assert.equal(action.sendAttempts, 0); assert.equal(action.nextAttemptAt, null); }
   } finally { hook.restore(); }
 });
 
@@ -130,9 +150,9 @@ test("a human can explicitly deliver a paused unsent action without enabling aut
 test("a new event updates a pending unbound intent before its first send, with a revision and source audit", async () => {
   const input = await fixture("refresh");
   await adminDb.collection("tenant_settings").doc(tenantId).update({ "ecommerceAutomation.agent.mode": "off" });
-  const first = await input.call(), before = sends.length;
+  const first = await input.call({ updated_at: "2026-12-01T12:00:00Z" }), before = sends.length;
   await adminDb.collection("tenant_settings").doc(tenantId).update({ "ecommerceAutomation.agent.mode": "automatic" });
-  const second = await input.call({ total_price: "120" }, "refresh-updated"); assert.equal(sends.length, before + 1);
+  const second = await input.call({ total_price: "120", updated_at: "2026-12-01T12:01:00Z" }, "refresh-updated"); assert.equal(sends.length, before + 1);
   const actions = await adminDb.collection("ecommerce_commercial_actions").where("tenantId", "==", tenantId).where("leadId", "==", input.leadId).get();
   assert.equal(actions.size, 1); const action = actions.docs[0].data(); assert.equal(action.amount, 120); assert.equal(action.sourceRevision, 2); assert.equal(action.sourceEventId, second.eventId);
   const events = await adminDb.collection("leads").doc(input.leadId).collection("events").where("type", "==", "ecommerce_pending_action_refreshed").get();

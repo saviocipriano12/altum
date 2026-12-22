@@ -282,7 +282,7 @@ test("a new process resumes an admitted ready event through the same periodic co
   const input = await occurrenceFixture("root-cold-ready"); await admitShopifyOccurrence(input.source);
   const startedAt = performance.now();
   const output = await new Promise<string>((resolve, reject) => execFile(process.execPath,
-    ["--import", "tsx", fileURLToPath(new URL("./fixtures/shopify-occurrence-worker.mts", import.meta.url))], {
+    ["--conditions=react-server", "--import", "tsx", fileURLToPath(new URL("./fixtures/shopify-occurrence-worker.mts", import.meta.url))], {
       timeout: 25_000, maxBuffer: 8192, env: { ...process.env, QA_SHOPIFY_OCCURRENCE_TENANT: tenantId },
     }, (error, stdout, stderr) => {
       const phases = stderr.split(/\r?\n/).filter(line => /^QA_OCCURRENCE_PHASE [a-z_]+:\d+ms$/.test(line) ||
