@@ -23,6 +23,8 @@ export async function lookupConversationCatalog(input: {
   previousMessages?: readonly { sender: string; text: string }[];
   interpretation?: unknown; allowSemanticRetry?: boolean; finalAttempt?: boolean;
   continuation?: unknown;
+  requestedSize?: string | null;
+  browse?: unknown;
   // Trusted tenant settings, never a value supplied by a contact or model.
   rollout?: AiConversationRollout;
 }): Promise<CommerceConversationTurn | null> {
@@ -44,10 +46,17 @@ export async function lookupConversationCatalog(input: {
     || input.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
   ) ? null : candidate;
   const interpretedQuery = acceptedCatalogInterpretation(input.interpretation, input.inboundText);
+  // A continuation with no existing product cannot turn conversational filler
+  // into a title search. Let the planner repair its tool choice instead.
+  if (continuation && !interpretedQuery && (!previous || !previous.productId && !previous.pendingProducts)) return null;
+  const browseData = input.browse && typeof input.browse === "object" ? input.browse as Record<string, unknown> : null;
+  const browse = !!browseData && typeof browseData.evidence === "string" && !!browseData.evidence.trim()
+    && input.inboundText.toLowerCase().includes(browseData.evidence.trim().toLowerCase())
+    && typeof browseData.confidence === "number" && Number.isFinite(browseData.confidence) && browseData.confidence >= 0.9 && browseData.confidence <= 1;
   const continueSelection = continuation && !interpretedQuery && Boolean(input.leadId) && selectedCatalogIntent(input.inboundText)?.kind !== "size" && previous?.productId && !previous.pendingProducts
     && previous.leadId === input.leadId && (previous.commercialSelectionId || "") === (input.commercialSelectionId || "");
   if (!input.allowedTools.includes("knowledge_read") || isProtectedCommerceTurn(input.inboundText)
-    || (!isCatalogTurn(input.inboundText, previous) && !interpretedQuery && !continueSelection)) return null;
+    || (!isCatalogTurn(input.inboundText, previous) && !interpretedQuery && !continueSelection && !browse)) return null;
   const exclusiveTest = isExplicitAiTestConversation(input);
   const unavailable = () => catalogRecoveryTurn(catalogTurnFallback("unavailable", ""), "lookup_unavailable", catalogSearchPhrase(input.inboundText));
   const stores = (process.env.SHOPIFY_LIVE_CATALOG_STORES || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
@@ -72,16 +81,21 @@ export async function lookupConversationCatalog(input: {
   } };
   const requestText = catalogRequestText(input.inboundText, compatiblePrevious);
   const discovery = catalogDiscoveryTurn(input.inboundText, compatiblePrevious, connection.id);
-  if (discovery && !wantsStoreWebsite(input.inboundText)) return present(discovery);
+  if (discovery && !browse && !wantsStoreWebsite(input.inboundText)) return present(discovery);
   purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, compatiblePrevious)
     || Boolean(continueSelection && continuation === "purchase_link");
   const websiteRequested = wantsStoreWebsite(input.inboundText)
     || Boolean(!purchaseLinkRequested && compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
-  const followup: ReturnType<typeof catalogFollowup> = continueSelection && compatiblePrevious?.productId
+  const contextualFollowup = catalogFollowup(input.inboundText, compatiblePrevious || {
+    connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
+  });
+  if (contextualFollowup.turn?.status === "unsupported_media") return present(contextualFollowup.turn);
+  const followup: ReturnType<typeof catalogFollowup> = contextualFollowup.turn?.status === "unsupported_media"
+    ? contextualFollowup : continueSelection && compatiblePrevious?.productId
     ? { productId: compatiblePrevious.productId } : catalogFollowup(input.inboundText, compatiblePrevious || {
     connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
   });
-  if (followup.turn && !websiteRequested && !interpretedQuery) return present({ ...followup.turn,
+  if (followup.turn && !browse && !websiteRequested && !interpretedQuery) return present({ ...followup.turn,
     needsInterpretation: Boolean(followup.turn.needsInterpretation && input.allowSemanticRetry && !input.finalAttempt) });
   const selectionIntent = compatiblePrevious?.productId && followup.productId === compatiblePrevious.productId
     ? selectedCatalogIntent(input.inboundText) : null;
@@ -90,14 +104,14 @@ export async function lookupConversationCatalog(input: {
   const phrase = followup.productId ? "" : interpretedQuery || followup.query || catalogSearchPhrase(requestText);
   // A campaign supplies a search hint only, never evidence of a product match.
   const query = phrase || (!compatiblePrevious ? catalogSearchPhrase(input.campaignOffer || "") : "");
-  if (!query && !compatiblePrevious?.productId && !followup.productId && !websiteRequested) return present(catalogTurnFallback("product_required", "Qual é o modelo da camisa e a temporada que você procura?"));
+  if (!browse && !query && !compatiblePrevious?.productId && !followup.productId && !websiteRequested) return present(catalogTurnFallback("product_required", "Qual é o modelo da camisa e a temporada que você procura?"));
   try {
     const data = connection.data();
     const provider = getCommerceProvider(data.provider);
     if (!provider.lookupCatalog) return catalogTurnFallback("unavailable", "Não consegui consultar a loja agora. Posso pedir à equipe para verificar?");
-    const lookup = (params: { query?: string; productId?: string }) => provider.lookupCatalog!({ connection: connectionConfigFromDoc(connection.id, data), credentials: readCommerceCredentials(data.apiCredentials), ...params });
+    const lookup = (params: { query?: string; productId?: string; browse?: boolean }) => provider.lookupCatalog!({ connection: connectionConfigFromDoc(connection.id, data), credentials: readCommerceCredentials(data.apiCredentials), ...params });
     let catalog = await lookup({
-      ...(websiteRequested ? { query: "camisa" } : followup.productId ? { productId: followup.productId } : query ? { query } : { productId: compatiblePrevious!.productId }) });
+      ...(websiteRequested ? { query: "camisa" } : browse ? { browse: true } : followup.productId ? { productId: followup.productId } : query ? { query } : { productId: compatiblePrevious!.productId }) });
     if (websiteRequested) return present(resolveStoreWebsite(catalog, compatiblePrevious));
     let aliasResolution: CommerceConversationContext["aliasResolution"] | undefined;
     if (!followup.productId && query && catalog.productsComplete && !catalog.products.length && provider.lookupCatalogAliases) {
@@ -129,7 +143,7 @@ export async function lookupConversationCatalog(input: {
     const oldRequest = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i.test(input.inboundText)
       ? (compatiblePrevious?.requestedText || "").replace(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/gi, "") : compatiblePrevious?.requestedText || "";
     const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : requestText;
-    const turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection, purchaseLinkRequested });
+    const turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection, purchaseLinkRequested, requestedSize: input.requestedSize });
     if (turn.reason === "shopify_live_purchase_link") {
       const lease = shopifyConnectionLease(connection.id, data);
       await adminDb.runTransaction(async (tx) => {

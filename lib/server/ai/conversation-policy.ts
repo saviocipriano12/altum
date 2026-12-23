@@ -148,6 +148,8 @@ export function asksForOwnBudgetAndGoal(value: string) {
 export function asksForOwnBudgetInContext(value: string) {
   if (asksForOwnBudgetRecall(value) || asksForOwnBudgetAndGoal(value)) return true;
   const text = normalize(value);
+  if (/\bquanto (?:eu )?(?:disse|falei|informei|passei)\b/.test(text) && /\b(?:gastar|pagar|investir)\b/.test(text)
+    && !/\b(?:preco|custa|mensalidade)\b/.test(text)) return true;
   return countConversationQuestions(value) >= 1 && countConversationQuestions(value) <= 3 &&
     /\borcamento\b/.test(text) && /\b(?:eu|nos|meu|nosso)\b/.test(text) &&
     /\b(?:lembra|lembrar|falei|falamos|informei|informamos|passei|passamos|disse|dissemos)\b/.test(text) &&
@@ -155,8 +157,12 @@ export function asksForOwnBudgetInContext(value: string) {
 }
 
 export function detectVerifiedCommercialFactRequest(value: string): VerifiedCommercialFactKind | null {
-  const text = normalize(value).slice(0, 1200);
-  if (!text || asksForOwnBudgetRecall(value) || asksForOwnBudgetAndGoal(value)) return null;
+  const questions = splitConversationSentences(value).filter(sentence => sentence.endsWith("?"));
+  const text = normalize(questions.length ? questions.join(" ") : value).slice(0, 24000);
+  if (!text || asksForOwnBudgetInContext(value)) return null;
+  const buyerBudgetStatement = !questions.length && /\b(?:meu|nosso) (?:orcamento|teto|limite)\b/.test(text)
+    && /(?:r\$|\b\d+\b)/.test(text) && !/\b(?:quanto|qual|quais|como|quando|me (?:diga|informe))\b/.test(text);
+  if (buyerBudgetStatement) return null;
 
   if (/\b(preco|precos|valor|valores|quanto custa|quanto fica|mensalidade|investimento)\b/.test(text)) {
     return "price";
@@ -220,13 +226,23 @@ export function repeatsConversationQuestion(current: string, previous: string) {
   const keyWords = (question: string) => new Set(question.split(" ").filter(word =>
     word.length >= 4 && !/^(?:voce|voces|pode|posso|para|como|qual|quais|hoje|agora|sabe|mesmo|mesma)$/.test(word)));
   const earlierQuestions = questions(previous);
+  const purchaseLinkOffer = (question: string) => /\blink\b/.test(question) && /\b(?:quer|gostaria|posso|envio|enviar|manda|mandar)\b/.test(question);
   return questions(current).some(question => earlierQuestions.some(earlier => {
+    if (purchaseLinkOffer(question) && purchaseLinkOffer(earlier)) return true;
     if (question === earlier) return true;
     const left = keyWords(question);
     const right = keyWords(earlier);
     const hits = [...left].filter(word => right.has(word)).length;
     return hits >= 3 && hits / Math.max(left.size, right.size) >= 0.8;
   }));
+}
+
+/** A complete communication instruction is not a new transactional question.
+ * Mixed requests remain with the conversational model instead of this parser. */
+export function isPureCustomerCommunicationConstraint(value: string) {
+  const text = normalize(value).replace(/[.!]+$/g, "").trim();
+  if (text.length > 220 || /[?;,]|\b(?:mas|porem|quanto|pode|manda|envia|preciso)\b/.test(text)) return false;
+  return /^(?:por favor )?nao precisa (?:mais )?(?:falar|mencionar|explicar|perguntar|repetir)\s+[a-z0-9 ]+$/.test(text);
 }
 
 export function classifyConversationTurn(value: string, messageType = "text", trustedAudioText = false): ConversationTurnPolicy {

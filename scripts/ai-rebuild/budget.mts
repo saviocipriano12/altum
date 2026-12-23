@@ -1,11 +1,11 @@
 import type { CorpusCase } from "../../tests/fixtures/ai-rebuild-corpus-types.mts";
 
-// Rechecked in official model/pricing documentation on 2026-12-22. This is a
+// Rechecked in official model/pricing documentation on 2026-12-23. This is a
 // planning rate card, not an account entitlement or permission to call the API.
 export const EVALUATION_CANDIDATE = {
   model: "gpt-4.1-mini-2025-04-14", pricingModel: "gpt-4.1-mini", serviceTier: "standard", currency: "USD",
   inputUsdPerMillion: 0.4, outputUsdPerMillion: 1.6,
-  maxShortContextTokens: 272000, checkedOn: "2026-12-22",
+  maxShortContextTokens: 272000, checkedOn: "2026-12-23",
   pricingSource: "https://developers.openai.com/api/docs/pricing",
   modelSource: "https://developers.openai.com/api/docs/models/gpt-4.1-mini",
 } as const;

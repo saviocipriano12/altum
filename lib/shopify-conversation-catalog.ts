@@ -31,6 +31,7 @@ export type CommerceConversationTurn = {
   alternateSizes?: string[];
   needsInterpretation?: boolean;
   recoveryQuery?: string;
+  productDescription?: string;
 };
 
 // The pilot grants only the existing tenant/chat a temporary read-only lookup.
@@ -141,7 +142,7 @@ export function restoreCatalogDiscoveryContext(previous: CommerceConversationCon
 export function requestsSelectedPurchaseLink(text: string, previous: CommerceConversationContext | null) {
   const intent = selectedCatalogIntent(text);
   return intent?.kind === "purchase_link" || intent?.kind === "recheck" && !intent.priceQuestion
-    || Boolean(previous?.productId && previous.awaitingPurchaseLink && /^(sim|quero|pode|pode sim|manda|pode mandar|sim por favor)[!.\s]*$/.test(normalize(text)));
+    || Boolean(previous?.productId && previous.awaitingPurchaseLink && /^(sim|quero|pode|pode sim|manda|pode mandar|sim por favor|e essa mesmo|e essa mesma|e esse mesmo)[!.\s]*$/.test(normalize(text)));
 }
 
 // A model can interpret a reference to the existing selection, but cannot
@@ -170,7 +171,10 @@ export function acceptedCatalogInterpretation(value: unknown, inboundText: strin
     || !normalize(inboundText).includes(normalize(data.evidence)) || data.query.length > 180
     || !/^[\p{L}\p{N}\s/-]+$/u.test(data.query)) return null;
   const source: string[] = normalize(inboundText).match(/[a-z0-9]+(?:[-/][a-z0-9]+)*/g) || [];
-  const query = catalogSearchPhrase(data.query);
+  // A model may identify a named item, but must not add a garment category the
+  // buyer never said (e.g. camiseta vs camisa), which can hide a valid result.
+  const query = catalogSearchPhrase(data.query).split(/\s+/)
+    .filter(term => !["camisa", "camiseta", "produto"].includes(normalize(term)) || source.includes(normalize(term))).join(" ");
   const terms = normalize(query).split(/\s+/);
   const oneEdit = (first: string, second: string) => {
     if (first.length < 5 || second.length < 5 || Math.abs(first.length - second.length) > 1) return false;
@@ -234,8 +238,11 @@ export function selectedCatalogIntent(text: string): SelectedCatalogIntent | nul
     || /^(?:eu )?(?:quero|vou) (?:comprar|fechar)(?: agora)? (?:pode )?(?:me )?(?:manda[r]?|envia[r]?|passa[r]?) (?:me )?(?:o )?link(?: por favor)?$/.test(value)) {
     return { kind: "purchase_link" };
   }
-  const size = value.match(/^(?:(?:na verdade|corrigindo|mudei de ideia) )?(?:(?:eu )?(?:quero|prefiro|vou querer|pode ser|fica|e|seria) )?(?:o )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: por favor)?$/);
-  if (size) return { kind: "size", value: size[1].toUpperCase() };
+  // A complete, unambiguous correction still refers to the bound product.
+  // The anchored grammar cannot consume a new product, multiple recipients or
+  // a size question. A rejected suffix must never override the chosen size.
+  const size = value.match(/^(?:(?:na verdade|corrigindo|mudei de ideia) )?(?:(?:eu )?(?:quero|prefiro|vou querer|pode ser|fica|e|seria) )?(?:o )?(?:tamanho (?:(?:certo|correto) (?:e )?)?)?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: nao (?:o )?(?:tamanho )?(?:pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl))?(?: por favor)?$/);
+  if (size && !text.includes("?")) return { kind: "size", value: size[1].toUpperCase() };
   if (/^(?:voltei|(?:(?:quero|podemos|vamos) )?(?:continuar|retomar) (?:com )?(?:aquela|essa|esta|a mesma) (?:opcao|camisa|escolha|peca|compra|conversa|negociacao))$/.test(value)) {
     return { kind: "resume" };
   }
@@ -395,6 +402,7 @@ export function resolveStoreWebsite(catalog: LiveCatalogResult, previous: Commer
 export function resolveCatalogConversation(input: {
   catalog: LiveCatalogResult; inboundText: string; previous?: CommerceConversationContext | null; now?: number;
   purchaseLinkRequested?: boolean;
+  requestedSize?: string | null;
 }): CommerceConversationTurn {
   const { catalog, inboundText } = input;
   const age = (input.now ?? Date.now()) - Date.parse(catalog.checkedAt);
@@ -416,12 +424,16 @@ export function resolveCatalogConversation(input: {
     return catalogTurnFallback("purchase_selection", "Preciso confirmar o modelo e o tamanho antes de indicar o link. Qual opção você quer comprar?");
   }
   const previousSelection = sameProduct ? input.previous!.selection : {};
-  const selection = input.purchaseLinkRequested ? previousSelection : optionsFromText(product, inboundText, previousSelection);
+  const selection = input.purchaseLinkRequested ? { ...previousSelection } : optionsFromText(product, inboundText, previousSelection);
+  if (input.requestedSize) {
+    const sizeNames = [...new Set(product.variants.flatMap(item => item.options.filter(option => /^(tamanho|size|numeracao)$/.test(normalize(option.name))).map(option => option.name)))];
+    if (sizeNames.length === 1) selection[sizeNames[0]] = input.requestedSize;
+  }
   const sameSelection = sameProduct && Object.entries(selection).every(([name, value]) => input.previous?.selection[name] === value)
     && Object.keys(selection).length === Object.keys(input.previous?.selection || {}).length;
   const context: CommerceConversationContext = { connectionId: catalog.connectionId, productId: product.id, productName: product.name, selection, updatedAt: catalog.checkedAt,
     ...(sameSelection && input.previous?.selectionEvidence ? { selectionEvidence: input.previous.selectionEvidence } : {}) };
-  const base = { ...catalogTurnFallback("selection", ""), checkedAt: catalog.checkedAt, context };
+  const base = { ...catalogTurnFallback("selection", ""), checkedAt: catalog.checkedAt, context, productDescription: product.description };
   if (product.status !== "ACTIVE" || !product.onlineStoreUrl) return { ...base, status: "unpublished", responseText: "Esse produto não está confirmado como publicado na loja online. Posso pedir à equipe para verificar?" };
   if (!product.variantsComplete) return { ...base, status: "incomplete", responseText: "Não consegui verificar todas as opções desse modelo. Posso pedir à equipe para conferir o tamanho que você procura?" };
   const match = selectLiveCatalogVariant(product, selection);
@@ -439,7 +451,7 @@ export function resolveCatalogConversation(input: {
     const sizeMismatch = requestedSize && !product.variants.some((item) => item.options.some((option) => /tamanho|size/i.test(option.name) && normalize(option.value) === requestedSize));
     return { ...base, status: match.status, responseText: match.status === "not_found"
       ? `Não encontrei essa combinação de opções em ${productDisplayName(product.name)}.\n\nVocê prefere conferir outra opção desse modelo ou procurar outro?`
-      : `Boa escolha! ${productDisplayName(product.name)}.\n\n${sizeMismatch ? `Você pediu ${requestedSize!.toUpperCase()}. A loja mostra esse modelo em outra numeração; confira as opções abaixo.\n` : ""}${options}${options ? "\n\n" : ""}${nextOption ? `Qual ${normalize(nextOption)} você prefere?` : "Qual opção você quer conferir?"}` };
+      : `Encontrei este modelo: ${productDisplayName(product.name)}.\n\n${sizeMismatch ? `Você pediu ${requestedSize!.toUpperCase()}. A loja mostra esse modelo em outra numeração; confira as opções abaixo.\n` : ""}${options}${options ? "\n\n" : ""}${nextOption ? `Qual ${normalize(nextOption)} você prefere?` : "Qual opção você quer conferir?"}` };
   }
   const label = `${productDisplayName(product.name)}${variant.title && variant.title !== "Default Title" ? ` — ${variant.title}` : ""}`;
   if (variant.availability === "unknown" || variant.availability === "backorder_possible") return { ...base, variantId: variant.id, status: variant.availability,

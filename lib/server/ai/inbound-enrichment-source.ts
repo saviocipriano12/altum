@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const inboundAnnotationFields = ["aiNormalizedText", "aiMultimodalSummary", "aiVisualAnalysis", "aiMediaProcessError"];
+export const inboundAnnotationFields = ["aiNormalizedText", "aiMultimodalSummary", "aiVisualAnalysis", "aiMediaProcessError", "aiMediaContentVersion"];
 const metadata = new Set([...inboundAnnotationFields, "aiMediaProcessedAt", "aiMediaWriteToken", "aiMediaSourceProof", "updatedAt"]);
 
 export function inboundOriginalFields(row: Record<string, unknown>) {
@@ -63,5 +63,5 @@ export function conversationAudioTranscript(row: Record<string, unknown>, genera
   }
   const content = observedMessageContent(row, generation);
   return content.kind === "audio_transcription"
-    ? { status: "ready", text: content.text.slice(0, 1400), source: "customer_audio" } : null;
+    ? { status: "ready", text: content.text.slice(0, 100_000), source: "customer_audio" } : null;
 }

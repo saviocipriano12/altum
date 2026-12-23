@@ -10,7 +10,7 @@ import type { ConversationRelationshipFence } from "@/lib/server/crm/conversatio
 export type AiConversationTextInput = {
   conversationFence?: ConversationCommercialFence;
   relationshipFence?: ConversationRelationshipFence;
-  tenantId: string; chatId: string; sourceMessageId: string; slot: "primary" | "secondary" | "checkout" | "asset_caption" | "asset_failure" | "handoff_ack";
+  tenantId: string; chatId: string; sourceMessageId: string; slot: "primary" | "secondary" | "checkout" | "asset_caption" | "asset_failure" | "handoff_ack" | "voice_details";
   text: string; agentName: string; freshUntil?: Date;
   handoffAckAuthorization?: HandoffAckAuthorization;
   appointmentNoticeProof?: AppointmentNoticeProof;

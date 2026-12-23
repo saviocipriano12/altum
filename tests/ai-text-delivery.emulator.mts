@@ -51,7 +51,7 @@ after(async () => {
   }
   await adminDb.terminate();
 });
-test("AI primary/secondary/checkout use durable slots without pausing AI or losing commerce context", async () => {
+test("AI primary/secondary/checkout/voice details use durable slots without pausing AI or losing commerce context", async () => {
   const input = await fixture("valid");
   const before = calls;
   const freshUntil = new Date(Date.now() + 30000);
@@ -59,8 +59,11 @@ test("AI primary/secondary/checkout use durable slots without pausing AI or losi
   assert.equal((await deliverAiConversationText(input)).messageId, primary.messageId);
   assert.equal((await adminDb.collection("chat_outbound_jobs").doc(primary.jobId).get()).data()?.aiDeliveryExpiresAt.toMillis(), freshUntil.getTime());
   assert.equal(calls, before + 1);
-  for (const slot of ["secondary", "checkout"] as const) await deliverAiConversationText({ ...input, slot });
-  assert.equal(calls, before + 3);
+  for (const slot of ["secondary", "checkout", "voice_details"] as const) {
+    const sent = await deliverAiConversationText({ ...input, slot });
+    assert.equal((await deliverAiConversationText({ ...input, slot })).messageId, sent.messageId);
+  }
+  assert.equal(calls, before + 4);
   const state = (await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, input.chatId)).get()).data()!;
   assert.equal(state.aiEnabled, true); assert.equal(state.humanOwnerUserId, null);
   const message = (await adminDb.collection("messages").doc(primary.messageId).get()).data()!;
@@ -70,7 +73,7 @@ test("AI primary/secondary/checkout use durable slots without pausing AI or losi
   const chat = (await adminDb.collection("chats").doc(input.chatId).get()).data()!;
   assert.equal(chat.commerceConversationContext.productId, "qa-product"); assert.equal(chat.queueStatus, "unassigned");
   await assert.rejects(deliverAiConversationText({ ...input, text: "Changed content" }), /outro conteudo/);
-  assert.equal(calls, before + 3);
+  assert.equal(calls, before + 4);
 });
 test("unknown AI provider outcome is never blindly resent or marked completed", async () => {
   const input = await fixture("unknown");

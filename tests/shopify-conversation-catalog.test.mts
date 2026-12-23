@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { normalizeShopifyLiveCatalog } from "../lib/shopify-live-catalog.ts";
 import { catalogSearchPhrase, isCatalogTurn, resolveCatalogConversation, usableCommerceContext, isLiveCatalogPilotAllowed, catalogFollowup,
   catalogSocialReply, welcomeCatalogTurn, resolveStoreWebsite, productDisplayName } from "../lib/shopify-conversation-catalog.ts";
-import { acceptedCatalogInterpretation, catalogAlternativePhrase, catalogRecoveryTurn, handoffAcknowledgement, catalogSearchProposal } from "../lib/shopify-conversation-catalog.ts";
+import { acceptedCatalogInterpretation, catalogAlternativePhrase, catalogRecoveryTurn, handoffAcknowledgement, catalogSearchProposal, selectedCatalogIntent, requestsSelectedPurchaseLink } from "../lib/shopify-conversation-catalog.ts";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
 import { mergeRelationshipState } from "../lib/server/ai/relationship-state.ts";
 const now = Date.parse("2026-10-13T18:00:00Z");
@@ -34,12 +34,27 @@ test("natural inquiry is reduced to a bounded product phrase", () => {
   assert.equal(catalogSearchPhrase("Olá, vocês tem a camisa do Real Madrid 24/25 no tamanho G?"), "camisa real madrid 24/25");
 });
 
+test("complete size corrections preserve the affirmative size without selecting questions, alternatives or a new product", () => {
+  for (const text of ["Corrigindo: o tamanho certo é GG, não G.", "Na verdade GG, não G", "GG, não G"])
+    assert.deepEqual(selectedCatalogIntent(text), { kind: "size", value: "GG" });
+  for (const text of ["GG?", "G ou GG", "G para mim e GG para meu pai", "Agora quero a Boreal GG", "Não quero GG"])
+    assert.equal(selectedCatalogIntent(text), null, text);
+});
+
+test("accepting the offered product link uses the bound selection and does not require another permission question", () => {
+  const context = { connectionId: "fictional", productId: "gid://shopify/Product/1", productName: "Aurora", selection: { Tamanho: "G" },
+    updatedAt: new Date(now).toISOString(), awaitingPurchaseLink: true };
+  assert.equal(requestsSelectedPurchaseLink("É essa mesmo", context), true);
+  assert.equal(requestsSelectedPurchaseLink("É essa mesmo", { ...context, awaitingPurchaseLink: false }), false);
+  assert.equal(requestsSelectedPurchaseLink("É essa mesmo", null), false);
+});
+
 test("real Atletico phrase keeps accents and removes conversational fillers", () => {
   assert.equal(catalogSearchPhrase("Estou buscando uma camisa do Atlético Mineiro, você tem ?"), "camisa atlético mineiro");
   assert.equal(catalogSearchPhrase("Pode ser L"), "");
   const input = "Tudo certo, estou querendo uma casa muda do Flamengo vocês tem ?";
   const intent = { kind: "product_search", query: "camisa Flamengo", evidence: "casa muda do Flamengo", confidence: 0.96 };
-  assert.equal(acceptedCatalogInterpretation(intent, input), "camisa flamengo");
+  assert.equal(acceptedCatalogInterpretation(intent, input), "flamengo", "retain the grounded identifier without inventing a garment term");
   for (const change of [{ confidence: 0.6 }, { query: "camisa Vasco" }, { evidence: "trecho inventado" }, { query: "camisa Flamengo feminina" }, { query: "camisa Flamengo 26/27" }, { query: "camisa Flamengo OR status:archived" }]) {
     assert.equal(acceptedCatalogInterpretation({ ...intent, ...change }, input), null);
   }
@@ -199,7 +214,7 @@ test("ambiguous models keep only references and contain photo requests instead o
   const differentClub = { ...context!, pendingProducts: [{ id: "gid://shopify/Product/9", name: "Camisa Atlético Mineiro" }], searchQuery: "camisa Atlético Mineiro" };
   assert.equal(catalogFollowup("casa muda do Flamengo", differentClub).turn?.needsInterpretation, true);
   assert.equal(catalogFollowup("quero do PSG", differentClub).turn?.needsInterpretation, true);
-  assert.equal(acceptedCatalogInterpretation({ kind: "product_search", confidence: 0.95, query: "camisa PSG", evidence: "PSG" }, "quero do PSG"), "camisa psg");
+  assert.equal(acceptedCatalogInterpretation({ kind: "product_search", confidence: 0.95, query: "camisa PSG", evidence: "PSG" }, "quero do PSG"), "psg");
   assert.equal(usableCommerceContext(context, now + 86_400_001), null);
 });
 

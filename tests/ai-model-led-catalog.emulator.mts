@@ -26,14 +26,17 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
     const target = new URL(String(url)); assert.equal(target.hostname, store);
     const body = JSON.parse(String(init?.body)); assert.match(body.query, /^query AltumLive/); assert.doesNotMatch(body.query, /\bmutation\b/);
     requests.push(body.variables);
-    assert.equal(body.variables.id, "gid://shopify/Product/901", "continuation reads the authorized product, never a query from conversational filler");
-    return Response.json({ data: { shop: { currencyCode: "BRL" }, product: {
+    if (!body.variables.query) assert.equal(body.variables.id, "gid://shopify/Product/901", "continuation reads the authorized product, never a query from conversational filler");
+    else assert.equal(body.variables.query, "status:active", "browse reads one bounded active catalog sample without guessed product names");
+    const product = {
       id: "gid://shopify/Product/901", title: "Camisa Aurora preta", status: "ACTIVE", onlineStoreUrl: "https://fictional.invalid/products/aurora",
       variants: { pageInfo: { hasNextPage: false }, nodes: ["M", "G", "GG"].map((size, index) => ({
         id: `gid://shopify/ProductVariant/${9010 + index}`, title: size, price, selectedOptions: [{ name: "Tamanho", value: size }],
         availableForSale: true, inventoryQuantity: 3, sellableOnlineQuantity: 3, inventoryPolicy: "DENY",
       })) },
-    } } });
+    };
+    return Response.json({ data: { shop: { currencyCode: "BRL" }, ...(body.variables.query
+      ? { products: { pageInfo: { hasNextPage: false }, nodes: [product] } } : { product }) } });
   };
   const refs = [db.collection("tenants").doc(tenantId), db.collection("tenant_entitlements").doc(tenantId), db.collection("ecommerce_connections").doc(connectionId)];
   try {
@@ -55,15 +58,33 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
     const corrected = await lookupConversationCatalog({ ...base, context: { ...context, updatedAt: new Date().toISOString() }, inboundText: "GG",
       continuation: { action: "purchase_link", evidence: "GG", confidence: 0.97 } });
     assert.equal(corrected?.context?.selection.Tamanho, "GG"); assert.equal(corrected?.variantId, "gid://shopify/ProductVariant/9012");
+    const fullCorrection = await lookupConversationCatalog({ ...base, context: { ...context, updatedAt: new Date().toISOString() },
+      inboundText: "Corrigindo: o tamanho certo é GG, não G.", requestedSize: "GG" });
+    assert.equal(fullCorrection?.context?.selection.Tamanho, "GG");
+    assert.equal(fullCorrection?.variantId, "gid://shopify/ProductVariant/9012");
+    assert.equal(requests.at(-1)?.id, context.productId);
     for (const changed of [{ leadId: `${id}_other` }, { commercialSelectionId: `${id}_other` }, { allowedTools: [] }]) {
       const count = requests.length;
       assert.equal(await lookupConversationCatalog({ ...base, ...changed, inboundText: "É essa mesmo", continuation }), null);
       assert.equal(requests.length, count);
     }
     const count = requests.length;
+    assert.equal(await lookupConversationCatalog({ ...base, context: undefined,
+      inboundText: "Quanto custa e como lavo?", continuation: { action: "continue_selection", evidence: "Quanto custa", confidence: 0.99 } }), null);
+    assert.equal(requests.length, count, "a missing selection never becomes a search for conversational words");
+    const media = await lookupConversationCatalog({ ...base, inboundText: "Pode enviar uma foto desse modelo?",
+      continuation: { action: "continue_selection", evidence: "uma foto desse modelo", confidence: 0.99 } });
+    assert.equal(media?.status, "unsupported_media");
+    assert.match(media!.responseText, /não consigo enviar as fotos/i);
+    assert.equal(requests.length, count, "a media request cannot silently become a product price lookup");
     assert.equal(await lookupConversationCatalog({ ...base, inboundText: "Confirmar pagamento",
       continuation: { action: "purchase_link", evidence: "Confirmar pagamento", confidence: 0.99 } }), null);
     assert.equal(requests.length, count);
+    const browse = await lookupConversationCatalog({ ...base, inboundText: "Me ajude a escolher um presente", requestedSize: "GG",
+      browse: { evidence: "escolher um presente", confidence: 0.97 } });
+    assert.equal(browse?.context?.selection.Tamanho, "GG"); assert.equal(browse?.variantId, "gid://shopify/ProductVariant/9012");
+    assert.match(browse!.responseText, /169,90/);
+    assert.equal(requests.at(-1)?.query, "status:active");
     assert.equal((await db.collection("chat_outbound_jobs").where("tenantId", "==", tenantId).get()).size, 0);
   } finally {
     globalThis.fetch = fetchBefore; dns.lookup = dnsBefore; syncBuiltinESMExports();

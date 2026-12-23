@@ -271,8 +271,8 @@ export const shopifyProvider: CommerceProvider = {
     return queryShopifyCatalogAliases({ connectionId: connection.id, aliases, titleTerms },
       (document, variables) => shopifyRequest(connection, credentials.accessToken || "", document, variables));
   },
-  async lookupCatalog({ connection, credentials, query, productId }) {
-    return queryShopifyLiveCatalog({ connectionId: connection.id, query, productId },
+  async lookupCatalog({ connection, credentials, query, productId, browse }) {
+    return queryShopifyLiveCatalog({ connectionId: connection.id, query, productId, browse },
       (document, variables) => shopifyRequest(connection, credentials.accessToken || "", document, variables));
   },
   async lookupVariantMedia({ connection, credentials, productId, variantId }) {

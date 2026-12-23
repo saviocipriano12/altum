@@ -1,5 +1,4 @@
 import { extractObservedBuyerBudget, readContextualBuyerBudget } from "@/lib/server/crm/conversation-facts";
-import { asksForOwnBudgetInContext } from "./conversation-policy";
 import { isConversationReplyTurn, type ContextTurn } from "./conversation-context";
 
 /** Read the customer's latest statement, including a withdrawal, never the assistant's quote. */
@@ -26,7 +25,6 @@ function amount(value: string) {
 /** Exempt only an attributed, source-verified buyer budget. A quote in the same reply still needs price evidence. */
 export function verifiedBudgetRecallWithoutAmounts(inbound: string, reply: string, observed: string | null | undefined) {
   const declared = extractObservedBuyerBudget(inbound);
-  if (declared === undefined && !asksForOwnBudgetInContext(inbound)) return reply;
   const proven = declared ?? observed;
   if (!proven) return reply;
   const expected = amount(proven);
@@ -35,6 +33,7 @@ export function verifiedBudgetRecallWithoutAmounts(inbound: string, reply: strin
     const prefix = reply.slice(Math.max(0, offset - 90), offset);
     const confirmedCustomerContext = /\bentendi que voc[eê]s?\b[^.!?;]*$/i.test(reply.slice(0, offset));
     const attribution = prefix.match(/(?:seu|vosso|nosso)\s+(?:limite|teto|or[cç]amento)[^.!?;]{0,65}$|or[cç]amento\s+(?:informado|que voc[eê] (?:informou|falou|passou))[^.!?;]{0,50}$/i)?.[0]
+      || prefix.match(/\bvoc[eê] (?:disse|informou|falou|comentou)[^.!?;]{0,45}\b(?:gastar|investir|pagar)[^.!?;]{0,20}$/i)?.[0]
       || (confirmedCustomerContext ? prefix.match(/\bcom um or[cç]amento\s+(?:de\s+)?(?:at[eé]\s+)?$/i)?.[0] : undefined);
     const isQuote = attribution && /\b(?:pre[cç]o|custa|custar|cobramos|cobrado|mensalidade|desconto|parcelamos|pagar[aá]|pague|plano|produto|pacote|servi[cç]o|assinatura)\b/i.test(attribution);
     return attribution && !isQuote && amount(currency) === expected ? "[orçamento informado]" : currency;

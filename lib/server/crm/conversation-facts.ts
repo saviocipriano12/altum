@@ -14,7 +14,7 @@ const numericAmount = String.raw`(?:\d{1,3}(?:\.\d{3})+|\d{1,7})(?:,\d{1,2})?`;
 const shortBudgetAmount = new RegExp(String.raw`^(?:(?:tenho|temos) )?(?:ate )?(r\$\s*${numericAmount}(?:\s*(?:mil(?: reais?)?|reais?))?|${numericAmount}\s*(?:mil(?: reais?)?|reais?|k)|${amountInWords})$`);
 const budgetQuestion = /^(?:qual(?: e)? (?:(?:o|a) )?(?:(?:seu|sua) )?(?:orcamento|faixa de (?:orcamento|investimento)|limite de investimento)|quanto (?:(?:voce|voces) )?(?:pode[m]?|pretende[m]?|consegue[m]?|pensa[m]?) (?:em )?investir)\b/;
 const buyerBudgetPatterns = [
-  new RegExp(String.raw`\b(?:meu|nosso)\s+(?:orcamento|(?:teto|limite)(?: de (?:orcamento|investimento|gasto))?)\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
+  new RegExp(String.raw`\b(?:meu|nosso)\s+(?:orcamento|(?:teto|limite)(?:(?: de (?:orcamento|investimento|gasto))|(?: para (?:gastar|pagar|investir)))?)\s*(?:agora\s+)?(?:e(?:\s+de)?|de|:|fica em)?\s*(?:ate\s*)?${budgetAmount}`, "g"),
   new RegExp(String.raw`\b(?:posso|podemos|consigo|conseguimos)\s+(?:investir|pagar|gastar)\s*(?:ate\s*)?${budgetAmount}`, "g"),
   new RegExp(String.raw`\b(?:tenho|temos)\s+ate\s+r\$\s*(${budgetNumber})\b(?=\s+(?:para (?:investir|contratar|implantar)|e (?:quero|queremos) (?:comecar|contratar|implantar))\b)`, "g"),
   new RegExp(String.raw`\b(?:meu|nosso)\s+orcamento\s+era\s+(?:r\$\s*)?${budgetNumber}\s*[,;.]?\s*(?:mas\s+)?agora\s+(?:e|sao|fica em|ficou em)\s*(?:ate\s*)?${budgetAmount}`, "g"),
@@ -26,7 +26,7 @@ function normalizeCommercialText(text: string) {
 }
 
 function buyerStatements(value: string) {
-  const text = value.trim().slice(0, 4000);
+  const text = value.trim().slice(0, 24000);
   if (/\b(?:se eu|se nos|supondo|por exemplo)\b/.test(normalizeCommercialText(text))) return "";
   return splitConversationSentences(text)
     .filter((sentence) => countConversationQuestions(sentence) === 0).join(" ").replace(/\s+/g, " ");

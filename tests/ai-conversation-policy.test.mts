@@ -10,7 +10,15 @@ import {
   keepConversationQuestionLimit,
   knowledgeScoreThreshold,
   repeatsConversationQuestion,
+  isPureCustomerCommunicationConstraint,
 } from "../lib/server/ai/conversation-policy.ts";
+
+test("a standalone communication instruction does not replace a mixed question or product request", () => {
+  for (const text of ["Não precisa falar de entrega", "Não precisa perguntar minha cidade nem o tamanho novamente."])
+    assert.equal(isPureCustomerCommunicationConstraint(text), true, text);
+  for (const text of ["Não precisa falar de entrega, quanto custa?", "Não precisa falar de entrega mas pode mandar o link", "Quanto custa e como lavo?", "Quero comprar a Aurora"])
+    assert.equal(isPureCustomerCommunicationConstraint(text), false, text);
+});
 
 test("generic follow-up respects a closing or refusal and keeps genuine commercial requests eligible", () => {
   for (const text of ["Recebi, obrigada pelo atendimento!", "Não tenho mais interesse na proposta.", "Já fechei com outro fornecedor.",

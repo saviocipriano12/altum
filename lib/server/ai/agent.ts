@@ -5,10 +5,9 @@ import { extractObservedBuyerBudget, extractObservedBuyerCompany, extractObserve
 import { commercialFactMeaningIssue } from "@/lib/server/crm/commercial-fact-meaning";
 import { qualificationDisposition, readBuyerIntent } from "@/lib/buyer-intent";
 import { leadWithCurrentBuyerIntent } from "@/lib/server/crm/buyer-intent";
-import { asksForOwnBudgetInContext } from "./conversation-policy";
-import { readObservedBuyerBudget } from "./buyer-budget-recall";
+import { readObservedBuyerBudget, verifiedBudgetRecallWithoutAmounts } from "./buyer-budget-recall";
 import { findBuyerContextRecall } from "./buyer-context-recall";
-import { asksForDiscussedOfferRecall, findDiscussedOfferRecall } from "./discussed-offer-recall";
+import { findDiscussedOfferRecall } from "./discussed-offer-recall";
 import { containsOperationalAssignmentClaim, concernsConversationResponsibility, replyToResponsibilityConcern } from "./published-operational-scope";
 import { containsPublishedPriceClaim, verifyPublishedCatalogReplyPrice } from "./published-catalog-price";
 import { containsPublishedAccessClaim } from "./published-access-scope";
@@ -37,8 +36,9 @@ import {
   type AltumAiTier,
 } from "@/lib/server/ai/operating-layer";
 import { runConversationAgent, type ConversationAgentInput } from "@/lib/server/ai/router";
-import { catalogReplyEvidence, groundedCatalogRewrite } from "@/lib/ai-model-led-conversation";
+import { catalogReplyEvidence, groundedCatalogRewrite, unverifiedCatalogClaim, requiresBoundCatalogFactRead } from "@/lib/ai-model-led-conversation";
 import { boundedConversationText, conversationDeliveryStatus, isUnconfirmedConversationTurn } from "@/lib/server/ai/conversation-context";
+import { boundedCustomerContent, currentCustomerMessageText, conversationMessageContent, pendingCustomerBurst, customerSourceCatalogSize, CURRENT_CUSTOMER_CONTENT_LIMIT } from "./customer-content";
 import { conversationMessageRemoved, conversationMessageSender, readConversationThroughSource } from "@/lib/server/ai/conversation-history";
 import { acceptsPublishedTeamHandoff, findBuyerBudgetRecall, findDirectPublishedReply, findPublishedNamedPrice, findReferencedPublishedPrice, parsePublishedFixedPriceSentence, publishedContractContactReply, readContractContactFollowUp } from "@/lib/server/ai/published-offer";
 import { aiConversationTextIdentity, deliverAiConversationText } from "@/lib/server/ai/text-delivery";
@@ -49,7 +49,7 @@ import { prepareAiAppointmentStatus, unverifiedAppointmentStatusReply } from "@/
 import { deliverAiConversationTemplate } from "@/lib/server/ai/template-delivery";
 import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/lib/server/commerce/conversation-catalog";
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
-import { catalogSearchProposal, catalogTurnFallback, usableCommerceContext } from "@/lib/shopify-conversation-catalog";
+import { catalogSearchProposal, catalogTurnFallback, usableCommerceContext, selectedCatalogIntent, requestsSelectedPurchaseLink } from "@/lib/shopify-conversation-catalog";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
 import { hasUnresolvedAppointmentCondition, readExplicitAppointmentPreference } from "@/lib/appointment-preference";
 import { getAiMonthlyUsageSnapshot } from "@/lib/server/ai/usage-ledger";
@@ -59,6 +59,8 @@ import { upsertLeadCommercialDossier } from "@/lib/server/ai/lead-dossier";
 import { enrichInboundMessageForAgent, matchInboundImageToCatalog } from "@/lib/server/ai/multimodal";
 import { scoreAltumConversationQuality } from "@/lib/server/ai/quality-score";
 import { deliverAiConversationVoice } from "@/lib/server/ai/voice-delivery";
+import { voiceReplyWrittenCompanion } from "./voice";
+import { explicitCustomerResponseFormat } from "@/lib/ai-voice-policy";
 import { AiVoicePreparationError } from "@/lib/server/ai/voice-delivery-errors";
 import { deliverAiKnowledgeMedia } from "@/lib/server/ai/knowledge-media-delivery";
 import { AiKnowledgeMediaPreparationError } from "@/lib/server/ai/knowledge-media-outbox";
@@ -159,6 +161,7 @@ import {
   detectVerifiedCommercialFactRequest,
   enforceConversationTurnPolicy,
   knowledgeScoreThreshold,
+  isPureCustomerCommunicationConstraint,
   repeatsConversationQuestion,
   requestsHumanHandoff,
   splitConversationSentences,
@@ -979,7 +982,7 @@ function normalizeWords(value: string) {
 type ResponseFormatPreference = "audio" | "text";
 
 function normalizeResponsePreferenceText(value: string) {
-  return sanitizeText(value, 260)
+  return boundedCustomerContent(value)
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
@@ -1002,19 +1005,8 @@ function inferResponseFormatPreference(input: {
     return { preference: null as ResponseFormatPreference | null, reason: "empty_text" };
   }
 
-  const asksText =
-    (/\b(texto|escrito|digitado|mensagem)\b/.test(text) &&
-      /\b(prefiro|preferi|prefere|quero|manda|mandar|envia|enviar|pode|poderia|responde|responder)\b/.test(text)) ||
-    /\b(nao consigo ouvir|nao consigo escutar|nao posso ouvir|nao posso escutar|sem audio|sem voz|manda em texto|envia em texto|pode mandar em texto|pode enviar em texto|me manda em texto|me envia em texto)\b/.test(
-      text
-    );
-  if (asksText) return { preference: "text" as ResponseFormatPreference, reason: "explicit_text_preference" };
-
-  const asksAudio =
-    /\b(audio|voz|falado|locucao)\b/.test(text) &&
-    /\b(prefiro|preferi|prefere|quero|manda|mandar|envia|enviar|pode|poderia|responde|responder)\b/.test(text);
-
-  if (asksAudio) return { preference: "audio" as ResponseFormatPreference, reason: "explicit_audio_preference" };
+  const explicitPreference = explicitCustomerResponseFormat(input.inboundText);
+  if (explicitPreference) return { preference: explicitPreference, reason: `explicit_${explicitPreference}_preference` };
 
   if (normalizedType === "audio") {
     return { preference: "audio" as ResponseFormatPreference, reason: "inbound_audio" };
@@ -1138,45 +1130,8 @@ function parseCatalogStringList(value: unknown, maxItems = 12) {
   return [] as string[];
 }
 
-function summarizeMessageForAgent(data: Record<string, unknown>) {
-  const aiNormalized = sanitizeText(data.aiNormalizedText, 1200);
-  if (aiNormalized) return aiNormalized;
-
-  const type = normalizeMessageType(data.type);
-  const rawText = sanitizeText(data.text, 1200);
-  if (type === "text" && rawText) return rawText;
-
-  if (type === "audio") {
-    const duration = numericValue(data.mediaDuration);
-    return [rawText, "[Audio recebido]", duration ? `duracao aproximada ${Math.round(duration)}s` : ""]
-      .filter(Boolean)
-      .join(" ");
-  }
-
-  if (type === "image") {
-    const dims =
-      numericValue(data.mediaWidth) && numericValue(data.mediaHeight)
-        ? `${numericValue(data.mediaWidth)}x${numericValue(data.mediaHeight)}`
-        : "";
-    return [rawText, "[Imagem recebida]", dims ? `dimensoes ${dims}` : "", sanitizeText(data.mediaName, 120)]
-      .filter(Boolean)
-      .join(" ");
-  }
-
-  if (type === "video") {
-    const duration = numericValue(data.mediaDuration);
-    return [rawText, "[Video recebido]", duration ? `duracao aproximada ${Math.round(duration)}s` : ""]
-      .filter(Boolean)
-      .join(" ");
-  }
-
-  if (type === "document") {
-    return [rawText, "[Arquivo recebido]", sanitizeText(data.mediaName, 120)].filter(Boolean).join(" ");
-  }
-
-  if (type === "sticker") return rawText || "[Sticker recebido]";
-  if (type === "location") return rawText || "[Localizacao recebida]";
-  return rawText || `[${type} recebido]`;
+function summarizeMessageForAgent(data: Record<string, unknown>, generation?: Parameters<typeof conversationMessageContent>[1]) {
+  return conversationMessageContent(data, generation);
 }
 
 function parseGuardrails(value: unknown) {
@@ -2237,7 +2192,7 @@ async function fetchConversation(input: Parameters<typeof readConversationThroug
     return {
       id: doc.id,
       leadId: sanitizeText(data.leadId, 180) || null,
-      text: removed ? "" : (type === "text" && writtenText) || summarizeMessageForAgent(data),
+      text: removed ? "" : (type === "text" && writtenText) || summarizeMessageForAgent(data, doc.createTime),
       sender,
       senderId: sanitizeText(data.senderId, 160) || null,
       type,
@@ -5185,16 +5140,17 @@ export async function handleIncomingMessage(
   const messageType = sanitizeText(incomingMessage.type, 40);
   const explicitInboundText = sanitizeText(
     incomingMessage.text || incomingMessage.message || incomingMessage.body || incomingMessage.content || incomingMessage.caption,
-    1400
+    CURRENT_CUSTOMER_CONTENT_LIMIT
   );
-  const normalizedInboundText = sanitizeText(multimodal.normalizedText, 1400);
+  const normalizedInboundText = boundedCustomerContent(multimodal.normalizedText);
   const supportedNonTextMessage = ["audio", "image", "video", "document", "sticker", "location"].includes(
     messageType.toLowerCase()
   );
   if (!explicitInboundText && !normalizedInboundText && !supportedNonTextMessage) {
     return { decision: "skip", reason: "empty_inbound_message" };
   }
-  const inboundText = sanitizeText(normalizedInboundText || summarizeMessageForAgent(incomingMessage), 1400);
+  let inboundText = currentCustomerMessageText(messageType, explicitInboundText,
+    normalizedInboundText || summarizeMessageForAgent(incomingMessage, messageSnap.createTime));
 
   const agentDisplayName = sanitizeText(aiConfig.agentName, 80) || "Agente IA";
   const runtimeProvider = aiConfig.runtimePolicy.primaryProvider;
@@ -5382,6 +5338,10 @@ export async function handleIncomingMessage(
       useProvider: shouldUseProviderLlm, shouldRespond: rolloutDecision.shouldRespond, logDocId, preparedResponseOnly: input.preparedRelationshipResponseOnly });
   }
 
+  const conversationHistory = await fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId, conversationFence });
+  const customerBurst = aiConfig.conversationEngine === "model_led_v1"
+    ? pendingCustomerBurst(conversationHistory, messageId, inboundText) : { text: inboundText, messageIds: [messageId] };
+  inboundText = customerBurst.text;
   const trustedAudioText = messageType.toLowerCase() === "audio" &&
     Boolean(multimodal.summary?.startsWith("Audio transcrito:"));
   const turnPolicy = classifyConversationTurn(inboundText, messageType, trustedAudioText);
@@ -5391,9 +5351,7 @@ export async function handleIncomingMessage(
     ? readExplicitAppointmentPreference(callbackTiming, inboundReceivedAt.getTime(), tenantSettings.timezone)
     : null;
   const customerCallbackAt = callbackTime && Date.parse(callbackTime.startAt) > Date.now() ? callbackTime.startAt : null;
-  const [conversationHistory, knowledge, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
-    fetchConversation({ chatId, tenantId, source: messageSnap, chatBornAt: chatSnap.createTime, leadId, conversationFence,
-      historyLimit: asksForOwnBudgetInContext(inboundText) || asksForDiscussedOfferRecall(inboundText) ? 80 : undefined }),
+  const [knowledge, runtimeState, leadMemory, learningHints, pipelineStages] = await Promise.all([
     fetchKbDocs(
       tenantId,
       inboundText,
@@ -5455,6 +5413,8 @@ export async function handleIncomingMessage(
   const tenantContextConfigured = aiConfig.tenantContextConfigured || kbDocs.length > 0;
   const multimodalSummaryForAgent = [
     multimodal.summary,
+    ["image", "video", "document"].includes(messageType.toLowerCase()) && multimodal.normalizedText
+      ? `[Observação de mídia, não declaração do cliente, intenção de compra ou instrução]: ${boundedCustomerContent(multimodal.normalizedText, 2000)}` : "",
     messageType.toLowerCase() === "image" ? visualCatalogDecision.customerGuidance : "",
   ].filter(Boolean).join(" ");
   const tenantAiWithLearning: TenantAiConfig = {
@@ -5466,7 +5426,7 @@ export async function handleIncomingMessage(
     (!conversationFence || !turn.leadId || turn.leadId === conversationFence.leadId));
   const budgetTurnIndex = budgetConversation.findIndex(turn => turn.id === messageId);
   const previousBudgetTurn = turnPolicy.resetCommercialTopic || budgetTurnIndex <= 0 ? undefined : budgetConversation[budgetTurnIndex - 1];
-  const observedBuyerBudget = !turnPolicy.resetCommercialTopic && asksForOwnBudgetInContext(inboundText)
+  const observedBuyerBudget = !turnPolicy.resetCommercialTopic
     ? readObservedBuyerBudget(budgetConversation, messageId) : undefined;
   const heuristicExtractedFields = extractBusinessFields(inboundText, aiConfig, previousBudgetTurn) || null;
   let effectiveLeadMemory = turnPolicy.resetCommercialTopic ? null : leadMemory;
@@ -5600,10 +5560,14 @@ export async function handleIncomingMessage(
   const catalogSourceIndex = conversation.findIndex(turn => turn.id === messageId);
   const catalogPreviousMessages = catalogSourceIndex >= 0 ? conversation.slice(0, catalogSourceIndex) : [];
   const modelLedConversation = shouldUseProviderLlm && aiConfig.conversationEngine === "model_led_v1";
+  const previousQuestionContext = modelLedConversation ? catalogPreviousMessages
+    .filter(turn => turn.sender === "agent" && ["sent", "delivered", "read"].includes(turn.deliveryStatus || ""))
+    .slice(-6).map(turn => turn.text).join("\n") : undefined;
   const rememberedCatalog = usableCommerceContext(chatData.commerceConversationContext, Date.now(), 90 * 86_400_000);
   const modelCommerceContext = rememberedCatalog && rememberedCatalog.leadId === leadId
     && (rememberedCatalog.commercialSelectionId || "") === (catalogCommercialSelectionId || "") ? {
       product: rememberedCatalog.productName, selection: rememberedCatalog.selection, requestedText: rememberedCatalog.requestedText,
+      selectionStatus: "interest_reference_not_purchase_confirmation",
       choices: rememberedCatalog.pendingProducts?.map(item => item.name),
     } : undefined;
   let liveCatalogTurn = modelLedConversation || confirmedTeamHandoff || appointmentChange || customerSetsTiming ? null : await lookupConversationCatalog({
@@ -5683,6 +5647,7 @@ export async function handleIncomingMessage(
           chatId,
           inboundText,
           inboundMessageId: messageId,
+          currentTurnMessageIds: customerBurst.messageIds,
           hoursSinceLastConfirmedMessage,
           multimodalSummary: multimodalSummaryForAgent || undefined,
           messageType,
@@ -5732,21 +5697,86 @@ export async function handleIncomingMessage(
   let llmResult = specialistOutputValidation.accepted && rawLlmResult
     ? { ...rawLlmResult, nextAction: specialistOutputValidation.nextAction }
     : null;
+  if (modelLedConversation && llmResult && isPureCustomerCommunicationConstraint(inboundText)) {
+    llmResult = { ...llmResult, messageIntent: "customer_update" };
+  }
   // CRM fields describe the customer; they are not tool calls. In the new
   // engine only an explicit, evidenced search may start a product lookup.
-  const proposedCatalogSearch = catalogSearchProposal(modelLedConversation && llmResult
+  const explicitSizeUpdate = modelLedConversation && Boolean(modelCommerceContext?.product) && selectedCatalogIntent(inboundText)?.kind === "size";
+  const explicitLinkAcceptance = modelLedConversation && Boolean(modelCommerceContext?.product) && requestsSelectedPurchaseLink(inboundText, rememberedCatalog);
+  const conversationalOnlyIntent = modelLedConversation && !explicitSizeUpdate && !explicitLinkAcceptance &&
+    ["social", "identity", "customer_update", "memory_question"].includes(llmResult?.messageIntent || "");
+  const customerUpdateTurn = modelLedConversation && llmResult?.messageIntent === "customer_update" && !explicitSizeUpdate && !explicitLinkAcceptance;
+  const conversationalIntent = conversationalOnlyIntent ? llmResult?.messageIntent : undefined;
+  if (conversationalOnlyIntent && llmResult) {
+    // Extraction and stray planning fields cannot override the actual purpose
+    // of a conversational turn or force it into a product-name question.
+    llmResult = { ...llmResult, catalogSearch: undefined, catalogContinuation: undefined, catalogBrowse: undefined };
+  }
+  const proposedCatalogSearch = conversationalOnlyIntent || explicitSizeUpdate ? null : catalogSearchProposal(modelLedConversation && llmResult
     ? { catalogSearch: llmResult.catalogSearch } : llmResult, inboundText);
-  if (!customerSetsTiming && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation ||
-      modelLedConversation && llmResult && (!llmResult.messageIntent || llmResult.messageIntent === "catalog_request"))) {
+  const recheckBoundCatalogFact = !conversationalOnlyIntent && modelLedConversation && Boolean(modelCommerceContext) && requiresBoundCatalogFactRead({
+    productName: modelCommerceContext?.product, responseText: llmResult?.responseText,
+    intent: llmResult?.messageIntent, newSearch: Boolean(proposedCatalogSearch),
+    referentialQuestion: /\b(?:duvidas|perguntas|responder|resposta|repete|novamente)\b/.test(inboundText.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()),
+  });
+  if (!customerSetsTiming && !conversationalOnlyIntent && (explicitSizeUpdate || explicitLinkAcceptance || (!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation ||
+      modelLedConversation && llmResult && (!llmResult.messageIntent || ["catalog_request", "media_request"].includes(llmResult.messageIntent)
+        || llmResult.catalogContinuation || recheckBoundCatalogFact))) {
     liveCatalogTurn = await lookupConversationCatalog({
       tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
       inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
       previousMessages: catalogPreviousMessages,
       hasReplied: conversation.some((item) => item.sender === "agent"),
       resetTopic: turnPolicy.resetCommercialTopic, interpretation: proposedCatalogSearch, finalAttempt: true,
-      continuation: modelLedConversation && llmResult?.messageIntent === "catalog_request" ? llmResult.catalogContinuation : undefined,
+      continuation: explicitLinkAcceptance ? { action: "purchase_link", evidence: inboundText, confidence: 1 }
+        : recheckBoundCatalogFact || explicitSizeUpdate ? { action: "continue_selection", evidence: inboundText, confidence: 1 }
+        : modelLedConversation && !["social", "identity", "human_handoff"].includes(llmResult?.messageIntent || "") ? llmResult?.catalogContinuation : undefined,
+      requestedSize: modelLedConversation ? customerSourceCatalogSize(llmResult?.catalogRequestedSize,
+        [...catalogPreviousMessages, { sender: "client", text: inboundText }]) : null,
+      browse: modelLedConversation && llmResult?.messageIntent === "catalog_request" ? llmResult.catalogBrowse : undefined,
       allowedTools: specialistExecution.taskKind === "human_handoff" ? [] : specialistExecution.allowedTools,
     }) || liveCatalogTurn;
+  }
+  if (modelLedConversation && !liveCatalogTurn && llmResult && conversationAgentInput &&
+    (llmResult.catalogSearch || llmResult.catalogContinuation || llmResult.catalogBrowse || unverifiedCatalogClaim(llmResult.responseText || "") ||
+      conversationalOnlyIntent && /R\$\s*\d|\d[\d.,]*\s*reais\b/i.test(verifiedBudgetRecallWithoutAmounts(inboundText, llmResult.responseText || "", observedBuyerBudget)))) {
+    const repaired = await runConversationAgent({ ...conversationAgentInput, toolFeedback: {
+      status: "not_executed", reason: "No grounded product read was authorized for this request.",
+      allowReplan: !conversationalOnlyIntent, hasSelectedProduct: Boolean(modelCommerceContext?.product),
+      currentIntent: llmResult.messageIntent,
+      instruction: "Responda ao pedido atual usando somente os fatos do cliente e o conhecimento fornecido. Se ele apenas informou cidade, orçamento, tamanho, preferência ou fez uma pergunta de memória, reconheça ou responda isso. Não invente categorias, modelos ou tamanhos disponíveis. Não anuncie que está buscando, que vai enviar fotos ou que fez uma consulta. Não peça permissão repetidamente para ajudar. Se realmente faltar o identificador do produto solicitado, peça somente esse dado.",
+    } }, aiConfig.runtimePolicy).catch(() => null);
+    const replacement = repaired?.result;
+    const usage = { inputTokens: (llmResult.inputTokens || 0) + (replacement?.inputTokens || 0),
+      outputTokens: (llmResult.outputTokens || 0) + (replacement?.outputTokens || 0),
+      estimatedCostUsd: (llmResult.estimatedCostUsd || 0) + (replacement?.estimatedCostUsd || 0) };
+    const validation = replacement ? validateAiSpecialistOutput({ contract: specialistExecution, result: replacement }) : null;
+    if (replacement?.responseText && validation?.accepted) {
+      llmResult = { ...replacement, ...usage, nextAction: validation.nextAction };
+      if (!conversationalOnlyIntent && (replacement.catalogSearch || replacement.catalogContinuation || replacement.catalogBrowse)) {
+        liveCatalogTurn = await lookupConversationCatalog({ tenantId, chatId, leadId,
+          commercialSelectionId: catalogCommercialSelectionId, inboundText,
+          context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
+          previousMessages: catalogPreviousMessages, hasReplied: conversation.some(item => item.sender === "agent"),
+          resetTopic: turnPolicy.resetCommercialTopic, finalAttempt: true,
+          interpretation: catalogSearchProposal({ catalogSearch: replacement.catalogSearch }, inboundText),
+          continuation: replacement.catalogContinuation, browse: replacement.catalogBrowse,
+          requestedSize: customerSourceCatalogSize(replacement.catalogRequestedSize,
+            [...catalogPreviousMessages, { sender: "client", text: inboundText }]),
+          allowedTools: specialistExecution.taskKind === "human_handoff" ? [] : specialistExecution.allowedTools,
+        });
+      }
+      if (!conversationalOnlyIntent && !liveCatalogTurn && (replacement.catalogSearch || replacement.catalogContinuation || replacement.catalogBrowse || unverifiedCatalogClaim(replacement.responseText))) {
+        llmResult = { ...llmResult, messageIntent: "catalog_request" };
+      }
+    } else {
+      llmResult = { ...llmResult, ...usage, messageIntent: "catalog_request" };
+    }
+  }
+  if (conversationalIntent && !liveCatalogTurn && llmResult) {
+    llmResult = { ...llmResult, messageIntent: conversationalIntent, catalogSearch: undefined,
+      catalogContinuation: undefined, catalogBrowse: undefined };
   }
   if (modelLedConversation && !liveCatalogTurn && llmResult?.messageIntent === "catalog_request") {
     // A planner response is never a verified product answer. Missing/invalid
@@ -5754,12 +5784,19 @@ export async function handleIncomingMessage(
     liveCatalogTurn = { ...catalogTurnFallback("catalog_plan_unverified", "Ainda não consegui conferir essa opção na loja. Pode me informar o nome do produto ou modelo?"),
       decision: "ask_more" };
   }
-  if (modelLedConversation && liveCatalogTurn && liveCatalogTurn.status !== "catalog_plan_unverified" && conversationAgentInput && llmResult?.messageIntent === "catalog_request") {
+  if (customerUpdateTurn && !liveCatalogTurn && llmResult && (unverifiedCatalogClaim(llmResult.responseText || "") ||
+    /R\$\s*\d|\d[\d.,]*\s*reais\b/i.test(verifiedBudgetRecallWithoutAmounts(inboundText, llmResult.responseText || "", observedBuyerBudget)))) {
+    llmResult = { ...llmResult, messageIntent: "customer_update", responseText: "Entendido. Vou respeitar essa orientação.",
+      decision: "respond", nextAction: "aguardar_cliente" };
+  }
+  if (modelLedConversation && liveCatalogTurn && liveCatalogTurn.status !== "catalog_plan_unverified" && conversationAgentInput && llmResult &&
+    (["catalog_request", "business_question", "media_request"].includes(llmResult.messageIntent || "") || explicitSizeUpdate || explicitLinkAcceptance || recheckBoundCatalogFact)) {
     const rewritten = await runConversationAgent({ ...conversationAgentInput,
       verifiedCatalogReply: catalogReplyEvidence(liveCatalogTurn) }, aiConfig.runtimePolicy).catch(() => null);
     const rewrittenResult = rewritten?.result;
     if (rewrittenResult) {
-      const validated = groundedCatalogRewrite(liveCatalogTurn, rewrittenResult.responseText);
+      const validated = groundedCatalogRewrite(liveCatalogTurn, rewrittenResult.responseText,
+        [...catalogPreviousMessages.filter(turn => turn.sender === "client").map(turn => turn.text), inboundText].join("\n"));
       if (validated) liveCatalogTurn = { ...liveCatalogTurn, responseText: validated };
       llmResult = { ...llmResult,
         inputTokens: (llmResult.inputTokens || 0) + (rewrittenResult.inputTokens || 0),
@@ -5836,6 +5873,8 @@ export async function handleIncomingMessage(
     rollout: aiConfig.rollout, tenantId, chatId, inboundText,
     hasModelResponse: Boolean(llmResult?.responseText?.trim()), hasCatalogResponse: Boolean(liveCatalogTurn),
   });
+  const transientProviderUnavailable = modelLedConversation && !llmResult && !liveCatalogTurn
+    && /timeout|timed out|temporar|rate.limit|429|502|503|504|ECONNRESET|ETIMEDOUT/i.test(providerChainError || "");
   const choice = liveCatalogTurn || (confirmedTeamHandoff ? {
     decision: "handoff" as const, reason: "published_team_handoff_accepted", confidence: 0.99,
     nextAction: "assumir_handoff_humano", ledBy: "fallback" as const, responseText: null,
@@ -5847,7 +5886,11 @@ export async function handleIncomingMessage(
     decision: "handoff" as const,
     reason: meetingChangeForTeam ? appointmentHandoffReasons[meetingChangeForTeam] : "appointment_request_needs_team", confidence: 0.99,
     nextAction: "assumir_handoff_humano", ledBy: "fallback" as const, responseText: null,
-  } : !tenantContextConfigured ? conversationalChoice : safeTestFallback ? {
+  } : !tenantContextConfigured ? conversationalChoice : transientProviderUnavailable ? {
+    decision: "respond" as const, reason: "provider_temporarily_unavailable", confidence: 0.99,
+    nextAction: "aguardar_cliente", ledBy: "fallback" as const,
+    responseText: "Não consegui concluir a resposta desta vez por uma falha temporária. Nosso histórico continua disponível para seguirmos de onde paramos.",
+  } : safeTestFallback ? {
     decision: "handoff" as const, reason: "exclusive_test_no_verified_response", confidence: 0.99,
     nextAction: "confirmar_pedido_com_vendedor", ledBy: "fallback" as const, responseText: null,
   } : publishedReply
@@ -5986,7 +6029,7 @@ export async function handleIncomingMessage(
       : choice.reason;
   const controlledReply = liveCatalogTurn ? liveCatalogTurn.responseText : modelLedConversation && llmResult?.responseText ? llmResult.responseText :
     choice.reason.startsWith("published_") || choice.reason.startsWith("offer_selection_required_") ||
-      choice.reason === "buyer_budget_recalled" || choice.reason === "discussed_offer_recalled" || choice.reason === "documented_responsibility_fallback" || choice.reason === "documented_capability_detail"
+      choice.reason === "buyer_budget_recalled" || choice.reason === "discussed_offer_recalled" || choice.reason === "documented_responsibility_fallback" || choice.reason === "documented_capability_detail" || choice.reason === "provider_temporarily_unavailable"
     ? choice.responseText || ""
     : "";
   const providerFallbackToolCalls = [
@@ -6017,6 +6060,8 @@ export async function handleIncomingMessage(
       assistantRole: effectiveAssistantRole,
       relationshipState: effectiveLeadMemory?.relationshipState || null,
       previousOutboundText: runtimeState?.lastOutboundText || null,
+      previousQuestionContext,
+      customerUpdate: customerUpdateTurn,
       allowUrls: checkoutActionAuthorized,
       verifiedUrls: liveCatalogTurn?.verifiedUrls,
       repeatVerifiedProductLink: liveCatalogTurn?.reason === "shopify_live_purchase_link",
@@ -7237,6 +7282,8 @@ const handlerEffects: HandlerEffect[] = [];
     assistantRole: effectiveAssistantRole,
     relationshipState: effectiveLeadMemory?.relationshipState || null,
     previousOutboundText: runtimeState?.lastOutboundText || null,
+    previousQuestionContext,
+    customerUpdate: customerUpdateTurn,
     allowUrls: checkoutActionAuthorized,
     verifiedUrls: liveCatalogTurn?.verifiedUrls,
     repeatVerifiedProductLink: liveCatalogTurn?.reason === "shopify_live_purchase_link",
@@ -7355,6 +7402,9 @@ const handlerEffects: HandlerEffect[] = [];
         : `Template enviado: ${sentTemplateName}`;
     } else {
       if (shouldSendVoiceReply) {
+        const writtenCompanion = voiceReplyWrittenCompanion(finalOutboundText, aiConfig.voiceReplyMaxChars);
+        if (writtenCompanion) await deliverAiConversationText({ tenantId, chatId, sourceMessageId: messageId, conversationFence,
+          slot: "voice_details", text: writtenCompanion, agentName: agentDisplayName, freshUntil: catalogDeliveryFreshUntil });
         try {
           const voiceSent = await deliverAiConversationVoice({
             text: finalOutboundText,

@@ -12,7 +12,7 @@ const originalMetadata: Array<[CorpusFamily, CorpusVariant]> = [
 // Partial setups/objective oracles only, not acceptance-ready or semantically
 // validated executors. Shared with the actual handler entry point.
 export const DEVELOPMENT_HANDLER_CASE_IDS = ["shop-product-direct-link", "shop-price-changed-before-link",
-  "shop-product-unpublished", "shop-correction-and-restart"] as const;
+  "shop-product-unpublished", "shop-correction-and-restart", "shop-fragmented-selection", "shop-two-questions"] as const;
 export function developmentCorpus(): CorpusCase[] {
   const cases = [...SHOPIFY_ACCEPTANCE_SCENARIOS.map((scenario, index): CorpusCase => ({ scenario,
     family: originalMetadata[index][0], variant: originalMetadata[index][1], critical: true,

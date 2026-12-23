@@ -3,6 +3,7 @@ import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-
 import type { ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 import { loadInboundEnrichmentSource, commitInboundMessageEnrichment } from "@/lib/server/ai/inbound-enrichment-write";
 import { hasCurrentInboundEnrichment } from "@/lib/server/ai/inbound-enrichment-source";
+import { STORED_CUSTOMER_CONTENT_LIMIT, boundedCustomerContent } from "./customer-content";
 import { captureMessageMediaSource, assertMessageMediaSource, writeMessageMediaReference, assertMediaPathScope, MessageMediaSourceChanged, type MessageMediaSource } from "@/lib/server/message-media-source";
 import { findFirebaseStorageFile, saveChatMediaBuffer } from "@/lib/server/firebase-storage";
 import {
@@ -19,11 +20,6 @@ function normalizeMessageType(value: unknown) {
   const raw = cleanText(value, 40).toLowerCase();
   if (["audio", "image", "video", "document", "text"].includes(raw)) return raw;
   return "text";
-}
-
-function numericValue(value: unknown) {
-  const numeric = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(numeric) ? numeric : null;
 }
 
 export type InboundVisualAnalysis = {
@@ -360,16 +356,16 @@ async function transcribeAudio(buffer: Buffer, contentType: string) {
   }
 
   const payload = (await response.json()) as { text?: string };
-  const transcript = cleanText(payload.text, 1400);
+  const transcript = cleanText(payload.text, STORED_CUSTOMER_CONTENT_LIMIT);
   if (!transcript) throw new Error("audio_transcription_empty");
   return transcript;
 }
 
 function hasWeakTranscription(text: string) {
   const normalized = cleanText(text, 400);
-  if (!normalized) return true;
-  const words = normalized.split(/\s+/).filter(Boolean);
-  return words.length < 4;
+  // A short answer such as "Tamanho GG" can be complete after a long pause.
+  // Duration and word count alone are not evidence of transcription failure.
+  return !/[\p{L}\p{N}]/u.test(normalized) || /^\s*[\[(](?:inaud[ií]vel|incompreens[ií]vel|sem fala|sil[eê]ncio)[\])][.!\s]*$/i.test(normalized);
 }
 
 async function analyzeImage(buffer: Buffer, contentType: string): Promise<InboundVisualAnalysis | null> {
@@ -588,9 +584,8 @@ export async function enrichInboundMessageForAgent(input: {
   relationshipFence?: ConversationRelationshipFence;
 }) {
   const type = normalizeMessageType(input.message.type);
-  const rawText = cleanText(input.message.text, 1600);
+  const rawText = cleanText(input.message.text, STORED_CUSTOMER_CONTENT_LIMIT);
   const mediaName = cleanText(input.message.mediaName, 180);
-  const mediaDuration = numericValue(input.message.mediaDuration);
 
   if (!["audio", "image", "video", "document"].includes(type)) {
     return {
@@ -606,11 +601,12 @@ export async function enrichInboundMessageForAgent(input: {
   const contextChanged = () => ({ normalizedText: "", summary: null, visualAnalysis: null, source: "context_changed" as const, conversationFence: undefined, relationshipFence: undefined });
   const source = await loadInboundEnrichmentSource(input);
   if (!source) return contextChanged();
-  const existingNormalized = cleanText(input.message.aiNormalizedText, 1600);
-  if (existingNormalized && !input.message.aiMediaProcessError && hasCurrentInboundEnrichment(input.message, source.createTime)) {
+  const existingNormalized = cleanText(input.message.aiNormalizedText, STORED_CUSTOMER_CONTENT_LIMIT);
+  const legacyAudioCut = type === "audio" && existingNormalized.length === 1400 && input.message.aiMediaContentVersion !== 2;
+  if (existingNormalized && !legacyAudioCut && !input.message.aiMediaProcessError && hasCurrentInboundEnrichment(input.message, source.createTime)) {
     return {
       normalizedText: existingNormalized,
-      summary: cleanText(input.message.aiMultimodalSummary, 700) || null,
+      summary: boundedCustomerContent(input.message.aiMultimodalSummary, 2400) || null,
       visualAnalysis: parseVisualAnalysis(input.message.aiVisualAnalysis),
       source: "cached" as const,
       conversationFence: input.conversationFence,
@@ -627,13 +623,13 @@ export async function enrichInboundMessageForAgent(input: {
     if (type === "audio") {
       const { buffer, contentType } = await resolveInboundMedia(input);
       const transcription = await transcribeAudio(buffer, contentType);
-      const lowClarity = hasWeakTranscription(transcription) && (mediaDuration || 0) >= 8;
+      const lowClarity = hasWeakTranscription(transcription);
       if (lowClarity) {
         mediaProcessError = "audio_transcription_low_clarity";
         summary = "[Audio recebido com baixa clareza de transcricao]";
         normalizedText = rawText || "[Audio com fala pouco clara]";
       } else {
-        summary = transcription ? `Audio transcrito: ${transcription}` : "[Audio recebido]";
+        summary = transcription ? `Audio transcrito: ${boundedCustomerContent(transcription, 2300)}` : "[Audio recebido]";
         normalizedText = transcription || rawText || "[Audio recebido]";
       }
     } else if (type === "image") {
@@ -678,6 +674,7 @@ export async function enrichInboundMessageForAgent(input: {
         aiMultimodalSummary: summary || null,
         aiVisualAnalysis: visualAnalysis,
         aiMediaProcessError: mediaProcessError,
+        aiMediaContentVersion: 2,
       } });
     if (!saved.applied) return contextChanged();
 

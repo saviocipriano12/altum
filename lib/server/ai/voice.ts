@@ -90,6 +90,13 @@ export function prepareAltumVoiceReplyText(text: string, maxChars = DEFAULT_MAX_
   return clampVoiceText(text, maxChars);
 }
 
+/** Copyable links and details omitted from a short voice note must be delivered
+ * as text BEFORE the voice claims they are available in the conversation. */
+export function voiceReplyWrittenCompanion(text: string, maxChars = DEFAULT_MAX_VOICE_CHARS) {
+  const limit = Math.max(260, Math.min(1400, Math.floor(Number(maxChars || DEFAULT_MAX_VOICE_CHARS))));
+  return /https?:\/\//i.test(text) || normalizeVoiceText(text).length > limit ? text.trim() : null;
+}
+
 export function defaultAltumVoiceReplyMaxChars() {
   return DEFAULT_MAX_VOICE_CHARS;
 }

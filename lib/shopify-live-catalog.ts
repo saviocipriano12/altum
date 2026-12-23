@@ -173,7 +173,7 @@ export const SHOPIFY_EXACT_LIVE_PRODUCT_QUERY = `query AltumLiveProduct($id: ID!
 }`;
 
 export async function queryShopifyLiveCatalog(
-  input: { connectionId: string; query?: string; productId?: string },
+  input: { connectionId: string; query?: string; productId?: string; browse?: boolean },
   request: (query: string, variables: Record<string, unknown>) => Promise<unknown>,
 ): Promise<LiveCatalogResult> {
   const productId = input.productId?.trim();
@@ -182,7 +182,7 @@ export async function queryShopifyLiveCatalog(
     const data = await request(`query AltumLiveCatalog($query: String!) {
       shop { currencyCode primaryDomain { url } }
       products(first: 6, query: $query) { pageInfo { hasNextPage } nodes { ${SHOPIFY_LIVE_PRODUCT_FIELDS} } }
-    }`, { query: buildShopifyCatalogSearch((input.query || "").slice(0, 300)) });
+    }`, { query: input.browse === true ? "status:active" : buildShopifyCatalogSearch((input.query || "").slice(0, 300)) });
     return normalizeShopifyLiveCatalog(data, input.connectionId, new Date().toISOString());
   }
 

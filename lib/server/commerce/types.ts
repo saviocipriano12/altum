@@ -69,6 +69,7 @@ export interface CommerceProvider {
     connection: CommerceConnectionConfig;
     credentials: CommerceCredentials;
     query?: string;
+    browse?: boolean;
     productId?: string;
   }): Promise<import("@/lib/shopify-live-catalog").LiveCatalogResult>;
   lookupCatalogAliases?(input: {

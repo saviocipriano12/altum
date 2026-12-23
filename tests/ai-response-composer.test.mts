@@ -3,6 +3,29 @@ import test from "node:test";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
 import { mergeRelationshipState } from "../lib/server/ai/relationship-state.ts";
 
+test("an unambiguous customer update does not ask the customer to confirm the fact they just stated", () => {
+  for (const draftText of ["Entendi. Você está em Betim, certo?", "Você está em Betim, certo?"]) {
+    const result = composeAiResponse({ inboundText: "Sou de Betim. Pode responder por texto.",
+      draftText, decision: "respond", customerUpdate: true });
+    assert.doesNotMatch(result.text, /\?/); assert.ok(result.text.length > 0);
+  }
+});
+
+test("a repeated optional purchase question is removed while the verified price, care answer and product URL remain", () => {
+  const previousQuestionContext = "A Aurora está disponível. Quer que eu envie o link para você comprar?\nLave à mão com água fria.";
+  const answer = "A Aurora custa R$ 149,90. Lave à mão com água fria e seque à sombra.";
+  const input = { inboundText: "Quanto custa e como lavo?", decision: "respond", previousQuestionContext,
+    draftText: `${answer} Quer que eu envie o link para você comprar?`, verifiedPrice: true, liveCatalogPrice: true };
+  const result = composeAiResponse(input);
+  assert.match(result.text, /149,90/); assert.match(result.text, /água fria/); assert.doesNotMatch(result.text, /\?/);
+  assert.ok(result.receipt.transformations.includes("repeated_optional_question_removed"));
+  assert.match(composeAiResponse({ ...input, decision: "ask_more" }).text, /\?/);
+  assert.match(composeAiResponse({ ...input, draftText: "Quer que eu envie o link para você comprar?" }).text, /\?/);
+  const url = "https://fictional.invalid/aurora?variant=1";
+  assert.ok(composeAiResponse({ ...input, draftText: `${answer} ${url} Quer que eu envie o link para você comprar?`, verifiedUrls: [url] }).text.includes(url));
+  assert.doesNotMatch(composeAiResponse({ ...input, draftText: `${answer} Quer o link dessa opção para comprar?` }).text, /\?/);
+});
+
 test("meeting availability requires a real tool result and keeps a customer's timing preference", () => {
   const input = { inboundText: "Sim, quero a reunião. Pode ser amanhã à tarde.",
     draftText: "Ótimo! Amanhã à tarde temos horários disponíveis às 14h e 16h. Qual deles é melhor para você?", channel: "whatsapp" };
@@ -278,6 +301,8 @@ test("a pergunta explícita pode receber o mesmo preço após nova consulta ao c
   assert.notEqual(composeAiResponse({ ...repeated, inboundText }).text, draftText);
   assert.notEqual(composeAiResponse({ ...repeated, inboundText: "Obrigado!", liveCatalogPrice: true }).text, draftText);
   assert.notEqual(composeAiResponse({ ...repeated, inboundText: "Obrigado!", publishedPriceReply: true }).text, draftText);
+  assert.doesNotMatch(composeAiResponse({ ...repeated, inboundText: "Obrigado!", liveCatalogPrice: true }).text, /preciso conferir/i);
+  assert.equal(composeAiResponse({ ...repeated, inboundText: "Pode responder as duas dúvidas", liveCatalogPrice: true }).text, draftText);
 });
 
 test("cada canal respeita limite sem mudar uma resposta curta e audio nao fragmenta", () => {

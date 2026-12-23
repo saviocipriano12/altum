@@ -1,4 +1,5 @@
 /** A bounded chronological transcript, not a 220-character preview of each turn. */
+import { boundedCustomerContent, HISTORY_CUSTOMER_CONTENT_LIMIT } from "./customer-content";
 export type ContextTurn = { id: string; text: string; sender: "agent" | "client" | "system"; deliveryStatus?: string | null };
 
 type DeliveryTurn = Pick<ContextTurn, "sender" | "deliveryStatus">;
@@ -33,8 +34,7 @@ export function isConversationReplyTurn(turn: DeliveryTurn) {
 }
 
 export function boundedConversationText(value: string) {
-  const text = value.replace(/\r/g, "").trim();
-  return text.length <= 4000 ? text : `${text.slice(0, 1950)}\n[trecho intermediario omitido]\n${text.slice(-1950)}`;
+  return boundedCustomerContent(value, HISTORY_CUSTOMER_CONTENT_LIMIT);
 }
 
 export function selectConversationContext(turns: readonly ContextTurn[], currentMessageId?: string) {

@@ -8,7 +8,7 @@ import { disclosesAccessCredential, mentionsPaymentSecrets, offersOrDisclosesAcc
 import { preservePublishedAccessScope } from "./published-access-scope";
 import { preservePublishedOperationalScope } from "./published-operational-scope";
 import { CALLBACK_REVIEW_REPLY, CALLBACK_TIMING_REVIEW_REPLY, DECISION_PAUSE_REPLY, asksForOwnBudgetAndGoal, asksForOwnBudgetRecall, classifyConversationTurn, countConversationQuestions, detectVerifiedCommercialFactRequest, enforceConversationTurnPolicy,
-  keepConversationQuestionLimit, splitConversationSentences } from "@/lib/server/ai/conversation-policy";
+  keepConversationQuestionLimit, splitConversationSentences, repeatsConversationQuestion } from "@/lib/server/ai/conversation-policy";
 import {
   enforceRelationshipPrivacyBoundary,
   removeAnsweredRelationshipQuestions,
@@ -172,6 +172,8 @@ export function composeAiResponse(input: {
   assistantRole?: AltumAssistantRole;
   relationshipState?: RelationshipState | null;
   previousOutboundText?: string | null;
+  previousQuestionContext?: string | null;
+  customerUpdate?: boolean;
   previousBuyerText?: string | null;
   allowUrls?: boolean;
   verifiedUrls?: readonly string[];
@@ -442,10 +444,27 @@ export function composeAiResponse(input: {
   if (relationship.removedFactKeys.length) transformations.push("answered_question_removed");
   if (!input.preserveLineBreaks || relationship.removedFactKeys.length || !sameContent(relationship.text, text)) text = relationship.text;
 
+  const requestsRepeat = /\b(?:repita|repete|repetir|pode mandar de novo|pode enviar novamente|nao entendi|nao consegui ler)\b/.test(comparable(inboundText))
+    || /^(?:pode|poderia|por favor|quero|responda|explique)\b[^.!?]{0,70}\b(?:duvidas|perguntas)\b/.test(comparable(inboundText));
   const confirmsPrice = (input.liveCatalogPrice || input.publishedPriceReply) && input.verifiedPrice && PRICE_AMOUNT.test(text)
-    && requestedFact === "price";
+    && (requestedFact === "price" || requestsRepeat);
   const repeatsProductLink = input.repeatVerifiedProductLink && input.verifiedUrls?.some((url) => text.includes(url));
-  const requestsRepeat = /\b(?:repita|repete|repetir|pode mandar de novo|pode enviar novamente|nao entendi|nao consegui ler)\b/.test(comparable(inboundText));
+  if (input.decision === "respond" && input.previousQuestionContext && !requestsRepeat && !isHandoff) {
+    const sentences = splitConversationSentences(text);
+    const retained = sentences.flatMap(sentence => {
+      if (!countConversationQuestions(sentence) || !repeatsConversationQuestion(sentence, input.previousQuestionContext!)) return [sentence];
+      // URL-aware sentence splitting can keep a link and its following question
+      // together. Preserve the verified prefix instead of deleting the link.
+      const urlEnds = (input.verifiedUrls || []).filter(url => sentence.includes(url)).map(url => sentence.indexOf(url) + url.length);
+      return urlEnds.length ? [sentence.slice(0, Math.max(...urlEnds)).trim()] : [];
+    });
+    // Preserve the answer and verified facts; remove only an optional repeated
+    // question. A necessary clarification or a sole question remains intact.
+    if (retained.length && retained.length < sentences.length) {
+      text = retained.join(input.preserveLineBreaks ? "\n" : " ").trim();
+      transformations.push("repeated_optional_question_removed");
+    }
+  }
   const repeatsPriceAmount = PRICE_AMOUNT.test(verifiedBudgetRecallWithoutAmounts(inboundText, text, input.observedBuyerBudget));
   if (!isHandoff && !waitingForDecision && !respectsCallback && !confirmsPrice && text !== buyerBudgetReply && !repeatsProductLink && !preserveClosingGuidance &&
     input.previousOutboundText && comparable(text) === comparable(input.previousOutboundText)) {
@@ -453,7 +472,8 @@ export function composeAiResponse(input: {
       transformations.push(requestsRepeat ? "answer_repeated_on_request" : "repeated_answer_preserved");
     } else {
       const acknowledgement = keepConversationQuestionLimit(text, 0).trim();
-      text = repeatsPriceAmount ? "Preciso conferir o valor atual antes de confirmar o preço novamente."
+      text = repeatsPriceAmount ? input.verifiedPrice && (input.liveCatalogPrice || input.publishedPriceReply)
+        ? "Entendido." : "Preciso conferir o valor atual antes de confirmar o preço novamente."
         : adviceForConfirmedGoal(input.relationshipState) || acknowledgement || "Continuo por aqui para ajudar você.";
       transformations.push("repeated_outbound_repaired");
     }
@@ -473,7 +493,9 @@ export function composeAiResponse(input: {
     }
   }
 
-  const oneQuestion = countConversationQuestions(text) > 1 ? keepConversationQuestionLimit(text) : text;
+  const questionLimit = input.customerUpdate && input.decision === "respond" ? 0 : 1;
+  let oneQuestion = countConversationQuestions(text) > questionLimit ? keepConversationQuestionLimit(text, questionLimit) : text;
+  if (questionLimit === 0 && countConversationQuestions(oneQuestion)) oneQuestion = "Entendido. Vou considerar essa atualização.";
   if (oneQuestion !== text) transformations.push("extra_questions_removed");
   text = clean(oneQuestion, 4000);
   if (!text) {

@@ -12,7 +12,7 @@ test("evaluation inventory exceeds 100 specifications, reserves 30 and separates
   const result = summarizeCorpus(cases);
   assert.equal(result.distinctScenarios, 104); assert.equal(result.development, 74); assert.equal(result.holdout, 30);
   assert.equal(result.minimumCountsMet, true); assert.deepEqual(result.specificationIssues, []);
-  assert.equal(result.executableCases, 4); assert.equal(result.modelExecutionsCompleted, null);
+  assert.equal(result.executableCases, 6); assert.equal(result.modelExecutionsCompleted, null);
   assert.equal(result.executionHistoryLoaded, false); assert.equal(result.fullyVerifiedExecutors, 0);
   assert.equal(result.executorCoverage, "partial_objective_oracles_not_full_acceptance");
   assert.equal(cases.filter(item => item.executor === "cold_handler_partial").length, 1);
