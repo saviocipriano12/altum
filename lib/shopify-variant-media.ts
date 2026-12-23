@@ -6,6 +6,7 @@ export type LiveVariantMediaResult = {
   variantId: string;
   checkedAt: string;
   variantFound: boolean;
+  productActive?: boolean;
   mediaComplete: boolean;
   includesProductGallery?: true;
   images: Array<{ mediaId: string; url: string }>;
@@ -33,6 +34,7 @@ export const SHOPIFY_EXACT_VARIANT_MEDIA_QUERY = `query AltumExactVariantMedia(
     id
     product {
       id
+      status
       hasOnlyDefaultVariant
       options { name }
       media(first: ${MEDIA_PAGE_SIZE}, after: $galleryAfter) @include(if: $readGallery) {
@@ -61,6 +63,44 @@ function readMedia(value: unknown) {
     images };
 }
 
+export type LiveProductMediaResult = Omit<LiveVariantMediaResult, "source" | "variantId" | "variantFound"> & {
+  source: "shopify_product_media"; productFound: boolean; gallerySafe: boolean;
+};
+export const SHOPIFY_EXACT_PRODUCT_MEDIA_QUERY = `query AltumExactProductMedia($id: ID!, $after: String) {
+  product(id: $id) { id status hasOnlyDefaultVariant options { name }
+    media(first: ${MEDIA_PAGE_SIZE}, after: $after) { pageInfo { hasNextPage endCursor }
+      nodes { ... on MediaImage { id image { url } } }
+    }
+  }
+}`;
+/** Viewing a product never requires inventing a size choice. A color/style
+ * gallery is ambiguous until a visual variant has actually been selected. */
+export async function queryShopifyProductMedia(input: { connectionId: string; productId: string },
+  request: (query: string, variables: Record<string, unknown>) => Promise<unknown>): Promise<LiveProductMediaResult> {
+  if (!/^gid:\/\/shopify\/Product\/\d+$/.test(input.productId)) throw new Error("invalid_exact_product_identity");
+  const images: LiveProductMediaResult["images"] = [];
+  let after: string | null = null, productFound = false, gallerySafe = false, mediaComplete = false;
+  for (let page = 0; page < SHOPIFY_PRODUCT_MEDIA_LIMIT / MEDIA_PAGE_SIZE; page++) {
+    const data = record(await request(SHOPIFY_EXACT_PRODUCT_MEDIA_QUERY, { id: input.productId, after }));
+    if (!("product" in data)) throw new Error("product_media_response_incomplete");
+    if (data.product === null && page === 0) break;
+    const product = record(data.product);
+    if (product.id !== input.productId || product.status !== "ACTIVE") throw new Error("product_media_scope_changed");
+    productFound = true;
+    const options = Array.isArray(product.options) ? product.options.map(record) : [];
+    gallerySafe = product.hasOnlyDefaultVariant === true || options.length === 1 && typeof options[0].name === "string" &&
+      /^(?:tamanho|size|numeração|numeracao)$/iu.test(options[0].name.trim());
+    if (!gallerySafe) break;
+    const media = readMedia(product.media);
+    for (const image of media.images) if (!images.some(item => item.mediaId === image.mediaId || item.url === image.url)) images.push(image);
+    mediaComplete = media.complete;
+    if (media.complete || !media.next || media.next === after) break;
+    after = media.next;
+  }
+  return { source: "shopify_product_media", ...input, checkedAt: new Date().toISOString(), productFound, gallerySafe,
+    mediaComplete: gallerySafe && mediaComplete, images: gallerySafe ? images.slice(0, SHOPIFY_PRODUCT_MEDIA_LIMIT) : [] };
+}
+
 export async function queryShopifyVariantMedia(input: { connectionId: string; productId: string; variantId: string },
   request: (query: string, variables: Record<string, unknown>) => Promise<unknown>): Promise<LiveVariantMediaResult> {
   if (!/^gid:\/\/shopify\/Product\/\d+$/.test(input.productId) ||
@@ -69,6 +109,7 @@ export async function queryShopifyVariantMedia(input: { connectionId: string; pr
   const variantPages: MediaPage[] = [], galleryPages: MediaPage[] = [];
   let sharesGallery = false;
   let variantFound = false;
+  let productActive = false;
   for (let page = 0; page < SHOPIFY_PRODUCT_MEDIA_LIMIT / MEDIA_PAGE_SIZE; page++) {
     const variantAfter = variantPages.at(-1)?.next ?? null;
     const galleryAfter = galleryPages.at(-1)?.next ?? null;
@@ -84,6 +125,7 @@ export async function queryShopifyVariantMedia(input: { connectionId: string; pr
     const product = record(variant.product);
     if (variant.id !== input.variantId || product.id !== input.productId) throw new Error("variant_product_mismatch");
     variantFound = true;
+    productActive = product.status === "ACTIVE";
     const options = Array.isArray(product.options) ? product.options.map(record) : [];
     const option = options[0]?.name;
     const canUseGallery = product.hasOnlyDefaultVariant === true || (options.length === 1 && typeof option === "string" &&
@@ -103,7 +145,7 @@ export async function queryShopifyVariantMedia(input: { connectionId: string; pr
   }
   return { source: "shopify_variant_media", connectionId: input.connectionId,
     productId: input.productId, variantId: input.variantId, checkedAt: new Date().toISOString(),
-    variantFound, mediaComplete: variantPages.at(-1)?.complete === true &&
+    variantFound, productActive, mediaComplete: variantPages.at(-1)?.complete === true &&
       (!sharesGallery || galleryPages.at(-1)?.complete === true) && images.length <= SHOPIFY_PRODUCT_MEDIA_LIMIT,
     ...(sharesGallery ? { includesProductGallery: true } : {}), images: images.slice(0, SHOPIFY_PRODUCT_MEDIA_LIMIT) };
 }

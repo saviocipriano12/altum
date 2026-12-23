@@ -32,6 +32,7 @@ export type CommerceConversationTurn = {
   needsInterpretation?: boolean;
   recoveryQuery?: string;
   productDescription?: string;
+  catalogMedia?: import("./server/ai/catalog-media-outbox").CatalogMediaRequest[];
 };
 
 // The pilot grants only the existing tenant/chat a temporary read-only lookup.
@@ -365,6 +366,11 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
   // A new explicit product query can be searched; generic follow-ups cannot.
   const unfamiliarTopic = hints.some((hint) => hint.length >= 3 && !["sei", "ok", "isso", "qualquer"].includes(hint) && !pending.some((item) => normalize(item.name).includes(hint)));
   return { turn: { ...catalogTurnFallback("product_selection", `Sem problema! Estas são as opções que encontrei — ainda preciso conferir o tamanho no modelo que você escolher:\n\n${productMenu(pending)}\n\nQual deles você prefere? Pode me dizer o número.`), needsInterpretation: unfamiliarTopic, context: { ...context, awaitingWebsite: false } } };
+}
+
+export function requestsCatalogPhotos(text: string) {
+  const value = normalize(text);
+  return /\b(fotos?|imagens?)\b/.test(value) && !/\b(?:nao|sem|dispenso)\b.{0,25}\b(fotos?|imagens?)\b/.test(value);
 }
 
 function optionsFromText(product: LiveCatalogProduct, text: string, previous: Record<string, string>) {

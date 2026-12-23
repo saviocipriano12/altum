@@ -16,10 +16,13 @@ export function checkedCommercialFence(value: unknown): ConversationCommercialFe
   if (!row || ![row.tenantId, row.chatId, row.leadId].every(item => isExactCrmRecordId(item)) || !isExactCrmRecordId(row.messageId, 300) ||
       ![row.leadGeneration, row.chatGeneration, row.messageVersion].every(item => item instanceof Timestamp) ||
       (row.contactId === null ? row.contactGeneration !== null : !isExactCrmRecordId(row.contactId) || !(row.contactGeneration instanceof Timestamp)) ||
-      row.selectionId !== undefined && !isExactCrmRecordId(row.selectionId)) throw new AiOutboundContextChanged();
+      row.selectionId !== undefined && !isExactCrmRecordId(row.selectionId) ||
+      row.historicalSources !== undefined && (!Array.isArray(row.historicalSources) || row.historicalSources.length > 12 ||
+        row.historicalSources.some(proof => !proof || !isExactCrmRecordId(proof.messageId, 300) || !(proof.generation instanceof Timestamp) || !(proof.version instanceof Timestamp)))) throw new AiOutboundContextChanged();
   return { tenantId: row.tenantId, chatId: row.chatId, leadId: row.leadId, leadGeneration: row.leadGeneration,
     chatGeneration: row.chatGeneration, contactId: row.contactId, contactGeneration: row.contactGeneration,
-    messageId: row.messageId, messageVersion: row.messageVersion, ...(row.selectionId ? { selectionId: row.selectionId } : {}) };
+    messageId: row.messageId, messageVersion: row.messageVersion, ...(row.selectionId ? { selectionId: row.selectionId } : {}),
+    ...(row.historicalSources ? { historicalSources: row.historicalSources.map(proof => ({ ...proof })) } : {}) };
 }
 
 export function checkedRelationshipFence(value: unknown): ConversationRelationshipFence {

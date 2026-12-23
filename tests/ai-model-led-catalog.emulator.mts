@@ -24,8 +24,12 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
   syncBuiltinESMExports();
   globalThis.fetch = async (url, init) => {
     const target = new URL(String(url)); assert.equal(target.hostname, store);
-    const body = JSON.parse(String(init?.body)); assert.match(body.query, /^query AltumLive/); assert.doesNotMatch(body.query, /\bmutation\b/);
+    const body = JSON.parse(String(init?.body)); assert.match(body.query, /^query Altum(?:Live|ExactVariantMedia)/); assert.doesNotMatch(body.query, /\bmutation\b/);
     requests.push(body.variables);
+    if (body.query.includes("AltumExactVariantMedia")) return Response.json({ data: { productVariant: {
+      id: "gid://shopify/ProductVariant/9011", product: { id: "gid://shopify/Product/901", status: "ACTIVE", options: [{ name: "Tamanho" }],
+        media: { pageInfo: { hasNextPage: false }, nodes: [{ id: "gid://shopify/MediaImage/800", image: { url: "https://fictional.invalid/photo.jpg" } }] } },
+      media: { pageInfo: { hasNextPage: false }, nodes: [] } } } });
     if (!body.variables.query) assert.equal(body.variables.id, "gid://shopify/Product/901", "continuation reads the authorized product, never a query from conversational filler");
     else assert.equal(body.variables.query, "status:active", "browse reads one bounded active catalog sample without guessed product names");
     const product = {
@@ -68,15 +72,17 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
       assert.equal(await lookupConversationCatalog({ ...base, ...changed, inboundText: "É essa mesmo", continuation }), null);
       assert.equal(requests.length, count);
     }
-    const count = requests.length;
+    let count = requests.length;
     assert.equal(await lookupConversationCatalog({ ...base, context: undefined,
       inboundText: "Quanto custa e como lavo?", continuation: { action: "continue_selection", evidence: "Quanto custa", confidence: 0.99 } }), null);
     assert.equal(requests.length, count, "a missing selection never becomes a search for conversational words");
     const media = await lookupConversationCatalog({ ...base, inboundText: "Pode enviar uma foto desse modelo?",
       continuation: { action: "continue_selection", evidence: "uma foto desse modelo", confidence: 0.99 } });
-    assert.equal(media?.status, "unsupported_media");
-    assert.match(media!.responseText, /não consigo enviar as fotos/i);
-    assert.equal(requests.length, count, "a media request cannot silently become a product price lookup");
+    assert.equal(media?.status, "product_photos");
+    assert.equal(media?.catalogMedia?.[0].productId, context.productId);
+    assert.doesNotMatch(media!.responseText, /R\$|149,90|169,90/);
+    assert.equal(requests.length, count + 2, "a media request reads only the selected product and its actual media");
+    count = requests.length;
     assert.equal(await lookupConversationCatalog({ ...base, inboundText: "Confirmar pagamento",
       continuation: { action: "purchase_link", evidence: "Confirmar pagamento", confidence: 0.99 } }), null);
     assert.equal(requests.length, count);

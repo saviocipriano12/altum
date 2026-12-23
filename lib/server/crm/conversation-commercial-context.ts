@@ -85,6 +85,7 @@ export type ConversationCommercialFence = {
   chatGeneration: FirebaseFirestore.Timestamp; contactId: string | null; contactGeneration: FirebaseFirestore.Timestamp | null;
   messageId: string; messageVersion: FirebaseFirestore.Timestamp;
   selectionId?: string;
+  historicalSources?: Array<{ messageId: string; generation: Timestamp; version: Timestamp }>;
 };
 
 export async function readMatchingCommercialFenceTarget(tx: FirebaseFirestore.Transaction, fence: ConversationCommercialFence) {
@@ -96,7 +97,17 @@ export async function readMatchingCommercialFenceTarget(tx: FirebaseFirestore.Tr
       (target.selectionId || "") !== (fence.selectionId || "")) return null;
   const message = await tx.get(adminDb.collection("messages").doc(fence.messageId));
   const row = message.data();
-  return row?.tenantId === fence.tenantId && row?.chatId === fence.chatId && messageInCommercialTarget(message, target) && message.updateTime?.isEqual(fence.messageVersion) === true ? target : null;
+  if (!(row?.tenantId === fence.tenantId && row?.chatId === fence.chatId && messageInCommercialTarget(message, target) && message.updateTime?.isEqual(fence.messageVersion) === true)) return null;
+  if (fence.historicalSources !== undefined) {
+    if (!Array.isArray(fence.historicalSources) || fence.historicalSources.length > 12) return null;
+    for (const proof of fence.historicalSources) {
+      if (!proof || !isExactCrmRecordId(proof.messageId, 300) || !(proof.generation instanceof Timestamp) || !(proof.version instanceof Timestamp)) return null;
+      const source = await tx.get(adminDb.collection("messages").doc(proof.messageId)), data = source.data();
+      if (!data || data.tenantId !== fence.tenantId || data.chatId !== fence.chatId || data.deletedAt || data.deleted === true || data.isDeleted === true ||
+          !source.createTime?.isEqual(proof.generation) || !source.updateTime?.isEqual(proof.version) || !messageInCommercialTarget(source, target)) return null;
+    }
+  }
+  return target;
 }
 
 export async function matchesConversationCommercialFence(tx: FirebaseFirestore.Transaction, fence: ConversationCommercialFence) {

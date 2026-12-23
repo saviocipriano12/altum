@@ -84,6 +84,7 @@ export interface CommerceProvider {
     productId: string;
     variantId: string;
   }): Promise<import("@/lib/shopify-variant-media").LiveVariantMediaResult>;
+  lookupProductMedia?(input: { connection: CommerceConnectionConfig; credentials: CommerceCredentials; productId: string }): Promise<import("@/lib/shopify-variant-media").LiveProductMediaResult>;
 }
 
 export type NormalizedCommerceProduct = {

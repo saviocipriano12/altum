@@ -139,6 +139,10 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
   const criticalFiles = ["lib/ai-model-led-conversation.ts", "lib/ai-voice-policy.ts", "lib/shopify-live-catalog.ts", "lib/server/ai/conversation-policy.ts", "lib/server/ai/buyer-budget-recall.ts", "lib/server/crm/conversation-facts.ts", "lib/server/ai/text-delivery.ts", "lib/server/ai/customer-content.ts", "lib/server/ai/multimodal.ts", "lib/server/ai/voice.ts", "lib/server/ai/conversation-context.ts", "lib/server/ai/inbound-enrichment-source.ts", "lib/server/ai/response-composer.ts", "lib/server/ai/agent.ts", "lib/server/ai/router.ts", "lib/server/ai/knowledge-context.ts", "lib/server/chat-outbound.ts",
     "lib/server/commerce/conversation-catalog.ts", "lib/server/commerce/providers/shopify.ts", "lib/shopify-conversation-catalog.ts"];
   criticalFiles.push("lib/server/ai/model-led-prompt.ts");
+  criticalFiles.push("lib/server/ai/historical-evidence.ts", "lib/server/ai/conversation-history.ts", "lib/server/ai/outbound-conversation-context.ts",
+    "lib/server/crm/conversation-commercial-context.ts", "lib/server/ai/catalog-media-outbox.ts", "lib/server/ai/catalog-media-delivery.ts", "lib/server/ai/catalog-photo-format.ts",
+    "lib/server/ai/knowledge-media-outbox.ts", "lib/shopify-variant-media.ts", "lib/shopify-conversation-catalog.ts",
+    "lib/server/commerce/conversation-catalog.ts", "lib/server/commerce/providers/shopify.ts");
   const hashes = async () => Object.fromEntries(await Promise.all(criticalFiles.map(async path => [path,
     createHash("sha256").update(await readFile(fileURLToPath(new URL(`../../${path}`, import.meta.url)))).digest("hex")])));
   const beforeHashes = await hashes();

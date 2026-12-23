@@ -70,7 +70,8 @@ export async function readConversationThroughSource(input: {
   tenantId: string; chatId: string; source: DocumentSnapshot; chatBornAt?: Timestamp; leadId?: string; conversationFence?: ConversationCommercialFence; relationshipFence?: ConversationRelationshipFence; historyLimit?: number;
 }): Promise<DocumentSnapshot[]> {
   const { tenantId, chatId, source, chatBornAt } = input;
-  const historyLimit = Number.isFinite(input.historyLimit) ? Math.max(HISTORY_LIMIT, Math.min(80, Math.floor(input.historyLimit!))) : HISTORY_LIMIT;
+  const historyLimit = Number.isFinite(input.historyLimit) ? Math.max(HISTORY_LIMIT, Math.min(500, Math.floor(input.historyLimit!))) : HISTORY_LIMIT;
+  const maxPages = historyLimit > HISTORY_LIMIT ? 8 : MAX_PAGES;
   const support = input.relationshipFence;
   const leadId = support ? support.referenceLeadId || undefined : input.leadId;
   if (support && input.conversationFence || support && (support.tenantId !== tenantId || support.chatId !== chatId || support.messageId !== source.id || !source.updateTime?.isEqual(support.messageVersion))) return [];
@@ -93,7 +94,7 @@ export async function readConversationThroughSource(input: {
   let cursor: QueryDocumentSnapshot | undefined;
   let turns: DocumentSnapshot[] = [];
   try {
-    for (let page = 0; page < MAX_PAGES; page++) {
+    for (let page = 0; page < maxPages; page++) {
       const snapshot = await (cursor ? query.startAfter(cursor) : query).limit(PAGE_SIZE).get();
       rows.push(...snapshot.docs);
       const selected = precedingTurns(rows, source, chatBornAt, leadId, target || undefined, historyLimit);
@@ -106,7 +107,7 @@ export async function readConversationThroughSource(input: {
     // Older installations can be missing the compound index. Keep the source
     // boundary and scope even on the bounded compatibility query.
     if ((error as { code?: unknown })?.code !== 9) throw error;
-    const legacy = await scoped.limit(PAGE_SIZE * MAX_PAGES).get();
+    const legacy = await scoped.limit(PAGE_SIZE * maxPages).get();
     turns = precedingTurns(legacy.docs, source, chatBornAt, leadId, target || undefined, historyLimit).turns;
   }
   return [...turns.reverse(), source];

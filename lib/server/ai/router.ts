@@ -44,6 +44,7 @@ type KnowledgeDoc = AiKnowledgeDocument & {
 };
 
 export type ConversationAgentInput = {
+  historicalEvidence?: { excerpts: import("./historical-evidence").HistoricalEvidence[]; scannedTurns: number; completeHistory: false };
   tenantId: string;
   chatId: string;
   inboundText: string;

@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { queryShopifyVariantMedia } from "../lib/shopify-variant-media.ts";
+import { queryShopifyVariantMedia, queryShopifyProductMedia } from "../lib/shopify-variant-media.ts";
 
 const input = { connectionId: "store-1", productId: "gid://shopify/Product/100",
   variantId: "gid://shopify/ProductVariant/200" };
+
+test("product photos do not invent a size and reject ambiguous visual galleries", async () => {
+  let name = "Tamanho";
+  const lookup = async (query: string, variables: Record<string, unknown>) => {
+    assert.match(query, /query AltumExactProductMedia/); assert.equal(variables.id, input.productId); assert.ok(!query.includes("productVariant"));
+    return { product: { id: input.productId, status: "ACTIVE", options: [{ name }], media: { pageInfo: { hasNextPage: false },
+      nodes: [{ id: "gid://shopify/MediaImage/300", image: { url: "https://cdn.example/shared.jpg" } }] } } };
+  };
+  const shared = await queryShopifyProductMedia(input, lookup); assert.equal(shared.gallerySafe, true); assert.equal(shared.images.length, 1);
+  name = "Cor"; const visual = await queryShopifyProductMedia(input, lookup); assert.equal(visual.gallerySafe, false); assert.equal(visual.images.length, 0);
+  await assert.rejects(queryShopifyProductMedia(input, async () => ({ product: { id: "gid://shopify/Product/999", status: "ACTIVE" } })), /scope_changed/);
+});
 
 test("exact variant lookup verifies parent product and returns only associated HTTPS images", async () => {
   const result = await queryShopifyVariantMedia(input, async (query, variables) => {

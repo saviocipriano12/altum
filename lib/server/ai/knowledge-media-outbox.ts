@@ -32,12 +32,13 @@ export async function assertKnowledgeMediaSource(tenantId: string, request: Know
   if (!matches || (request.mediaStoragePath && (!request.mediaStoragePath.startsWith(`kb-media/${tenantId}/`) || request.mediaStoragePath.includes("..")))) throw integrity();
 }
 export type KnowledgeMediaArtifact = { storagePath: string; bucketName: string; generation: string; contentSha256: string; size: number; contentType: string; requestFingerprint: string };
-type Context = { tenantId: string; chatId: string; messageId: string; request: KnowledgeMediaRequest; requestFingerprint: string };
-export async function readKnowledgeMediaArtifact(context: Context, value: unknown) {
+type ArtifactContext = { tenantId: string; chatId: string; messageId: string; request: { mediaType: "image" | "video" | "document" }; requestFingerprint: string; namespace: "knowledge" | "catalog" };
+type Context = Omit<ArtifactContext, "namespace" | "request"> & { request: KnowledgeMediaRequest };
+export async function readConversationMediaArtifact(context: ArtifactContext, value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw integrity();
   const artifact = value as KnowledgeMediaArtifact;
   if (artifact.requestFingerprint !== context.requestFingerprint || typeof artifact.storagePath !== "string" ||
-    !artifact.storagePath.startsWith(`chat-media/${context.tenantId}/${context.chatId}/${context.messageId}-knowledge-`) || artifact.storagePath.includes("..") || !artifact.storagePath.endsWith("/asset.bin") ||
+    !artifact.storagePath.startsWith(`chat-media/${context.tenantId}/${context.chatId}/${context.messageId}-${context.namespace}-`) || artifact.storagePath.includes("..") || !artifact.storagePath.endsWith("/asset.bin") ||
     !firebaseStorageBucketCandidates().includes(artifact.bucketName) || !/^\d+$/.test(artifact.generation) || !/^[a-f0-9]{64}$/.test(artifact.contentSha256) ||
     !Number.isSafeInteger(artifact.size) || artifact.size <= 0 || artifact.size > limit(context.request.mediaType) || typeof artifact.contentType !== "string") throw integrity();
   const source = adminStorage.bucket(artifact.bucketName).file(artifact.storagePath), [metadata] = await source.getMetadata();
@@ -48,7 +49,7 @@ export async function readKnowledgeMediaArtifact(context: Context, value: unknow
 }
 export async function prepareKnowledgeMedia(context: Context & { existing?: unknown; commit: (artifact: KnowledgeMediaArtifact) => Promise<KnowledgeMediaArtifact> }) {
   await assertKnowledgeMediaSource(context.tenantId, context.request);
-  if (context.existing) return readKnowledgeMediaArtifact(context, context.existing);
+  return prepareConversationMediaArtifact({ ...context, namespace: "knowledge", download: async () => {
   let downloaded: { buffer: Buffer; contentType: string };
   try {
     if (context.request.mediaStoragePath) {
@@ -63,17 +64,33 @@ export async function prepareKnowledgeMedia(context: Context & { existing?: unkn
       }
       if (!found) throw new Error("Material original nao encontrado."); downloaded = found;
     } else downloaded = await downloadPublicChatAsset(context.request.mediaUrl, limit(context.request.mediaType));
+    return downloaded;
+  } catch (error) { throw new AiKnowledgeMediaPreparationError(error instanceof Error ? error.message : "Nao foi possivel preparar o material."); }
+  } });
+}
+export function readKnowledgeMediaArtifact(context: Context, value: unknown) {
+  return readConversationMediaArtifact({ ...context, namespace: "knowledge" }, value);
+}
+/** Source authorization stays in each caller. This helper only freezes and
+ * verifies bytes in a disjoint, immutable artifact namespace. */
+export async function prepareConversationMediaArtifact(context: ArtifactContext & { existing?: unknown;
+  download: () => Promise<{ buffer: Buffer; contentType: string }>;
+  commit: (artifact: KnowledgeMediaArtifact) => Promise<KnowledgeMediaArtifact> }) {
+  if (context.existing) return readConversationMediaArtifact(context, context.existing);
+  let downloaded: { buffer: Buffer; contentType: string };
+  try {
+    downloaded = await context.download();
     const mime = downloaded.contentType;
     if (!downloaded.buffer.length || downloaded.buffer.length > limit(context.request.mediaType) ||
       (context.request.mediaType === "image" && !["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime)) ||
       (context.request.mediaType === "video" && !mime.startsWith("video/")) ||
       (context.request.mediaType === "document" && /text\/html|javascript|image\/svg/i.test(mime))) throw new Error("Conteudo do material incompativel.");
   } catch (error) { throw new AiKnowledgeMediaPreparationError(error instanceof Error ? error.message : "Nao foi possivel preparar o material."); }
-  const storagePath = `chat-media/${context.tenantId}/${context.chatId}/${context.messageId}-knowledge-${randomUUID()}/asset.bin`;
+  const storagePath = `chat-media/${context.tenantId}/${context.chatId}/${context.messageId}-${context.namespace}-${randomUUID()}/asset.bin`;
   const stored = await saveImmutableFirebaseStorageFileWithFallback({ path: storagePath, data: downloaded.buffer,
     options: { metadata: { contentType: downloaded.contentType, cacheControl: "private,max-age=3600" }, resumable: false } });
   const [metadata] = await stored.file.getMetadata();
   const artifact = await context.commit({ storagePath, bucketName: stored.bucketName, generation: String(metadata.generation), contentSha256: hash(downloaded.buffer),
     size: downloaded.buffer.length, contentType: downloaded.contentType, requestFingerprint: context.requestFingerprint });
-  return readKnowledgeMediaArtifact(context, artifact);
+  return readConversationMediaArtifact(context, artifact);
 }

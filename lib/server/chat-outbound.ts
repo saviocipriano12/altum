@@ -27,6 +27,7 @@ import { normalizeOutboundTemplate, outboundTemplatePreview } from "@/lib/server
 import { normalizeAiVoiceRequest, prepareAiVoiceArtifacts, type AiVoiceArtifacts } from "@/lib/server/ai/voice-outbox";
 import { AiVoicePreparationError } from "@/lib/server/ai/voice-delivery-errors";
 import { normalizeKnowledgeMedia, prepareKnowledgeMedia, assertKnowledgeMediaSource, AiKnowledgeMediaPreparationError, type KnowledgeMediaRequest, type KnowledgeMediaArtifact } from "@/lib/server/ai/knowledge-media-outbox";
+import { normalizeCatalogMedia, prepareCatalogMedia, assertCatalogMediaSource, assertCatalogMediaConnection, type CatalogMediaRequest } from "@/lib/server/ai/catalog-media-outbox";
 import { normalizeHandoffAckAuthorization, handoffPauseMatches, handoffAcknowledgementRequestId, HandoffPauseConflictError, type HandoffAckAuthorization } from "@/lib/server/ai/handoff-delivery";
 import { normalizePhone } from "@/app/lib/server/phone";
 import { normalizeMcpMessageApproval, appendMcpMessageAcceptance, assertMcpMessageDeliveryAllowed, type McpMessageApproval } from "@/lib/server/mcp/message-approval";
@@ -230,6 +231,26 @@ export async function queueTenantChatKnowledgeMedia(input: KnowledgeMediaRequest
     build: chat => ({ message: { text: request.caption, type: request.mediaType, channel: clean(chat.channel, 40) || "whatsapp", aiGenerated: true,
       sourceMediaUrl: request.mediaUrl, knowledgeDocId: request.kbDocId, mediaName: request.filename },
     job: { kind: "ai_knowledge_media", origin: "ai", aiSourceMessageId, ...request } }) });
+}
+
+export async function queueTenantChatCatalogMedia(input: CatalogMediaRequest & {
+  conversationFence: ConversationCommercialFence; tenantId: string; chatId: string; aiSourceMessageId: string;
+  actor: ChatDispatchActor; clientRequestId: string;
+}) {
+  const request = normalizeCatalogMedia(input), { tenantId, chatId, aiSourceMessageId } = input;
+  if (!tenantId || !chatId || !aiSourceMessageId || !input.conversationFence) throw new Error("Foto sem contexto de atendimento.");
+  await assertCatalogMediaSource(tenantId, request);
+  const identity = createChatOutboundIdentity({ tenantId, chatId, clientRequestId: normalizeChatOutboundRequestId(input.clientRequestId) });
+  return commitChatOutboundEnqueue({ tenantId, chatId, identity, actor: input.actor, replyToId: null, preview: request.caption,
+    conversationFence: input.conversationFence, stateId: getChatStateDocId(tenantId, chatId), pauseAi: false,
+    fingerprint: createChatOutboundFingerprint(["ai-catalog-media-v1", tenantId, chatId, aiSourceMessageId, request]),
+    build: chat => {
+      if (chat.channel && chat.channel !== "whatsapp") throw new Error("Fotos do catalogo neste piloto exigem WhatsApp.");
+      return { message: { text: request.caption, type: "image", channel: "whatsapp", aiGenerated: true, aiSourceMessageId,
+        sourceMediaUrl: request.mediaUrl, mediaName: request.filename, catalogProductId: request.productId, catalogMediaId: request.mediaId,
+        catalogVariantId: request.variantId, catalogConnectionId: request.connectionId },
+        job: { kind: "ai_catalog_media", origin: "ai", aiSourceMessageId, ...request, aiDeliveryExpiresAt: new Date(Date.parse(request.checkedAt) + 120_000) } };
+    } });
 }
 
 export async function queueTenantChatVoice(input: {
@@ -643,6 +664,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         await assertHumanOutboundAuthority(job.data() || {}, transaction);
         if (job.get("origin") === "ai") await assertCompanyAiResponseAllowed(String(job.get("tenantId")), transaction);
         await assertAiOutboundConversationContext(job.data() || {}, transaction);
+        if (job.get("kind") === "ai_catalog_media") await assertCatalogMediaConnection(String(job.get("tenantId")), normalizeCatalogMedia(job.data()!), transaction);
         await assertAutomaticContactConsent(job.data() || {}, transaction, job.createTime);
         await assertMcpMessageDeliveryAllowed(job.data() || {}, transaction);
         await assertCampaignRecipientAllowed(job.data() || {}, transaction);
@@ -728,12 +750,16 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         const completed = await completeLease({ status: "completed", completedAt: FieldValue.serverTimestamp(), externalMessageId: sent.externalMessageId, error: "", errorCode: "" });
         results.push({ jobId: doc.id, status: completed ? "sent" : "skipped" }); continue;
       }
-      if (claimed.kind === "ai_knowledge_media") {
-        const request = normalizeKnowledgeMedia(claimed);
-        const fingerprint = createChatOutboundFingerprint(["ai-knowledge-v1", claimed.tenantId, claimed.chatId, claimed.aiSourceMessageId, request]);
+      if (claimed.kind === "ai_knowledge_media" || claimed.kind === "ai_catalog_media") {
+        const catalog = claimed.kind === "ai_catalog_media";
+        const request = catalog ? normalizeCatalogMedia(claimed) : normalizeKnowledgeMedia(claimed);
+        const fingerprint = createChatOutboundFingerprint([catalog ? "ai-catalog-media-v1" : "ai-knowledge-v1", claimed.tenantId, claimed.chatId, claimed.aiSourceMessageId, request]);
         if (claimed.origin !== "ai" || !claimed.aiSourceMessageId || claimed.requestFingerprint !== fingerprint) throw new Error("Falha de integridade: material alterado apos aceite.");
         const tenantId = clean(claimed.tenantId, 180), chatId = clean(claimed.chatId, 180);
-        const ready = await prepareKnowledgeMedia({ tenantId, chatId, messageId, request, requestFingerprint: fingerprint, existing: claimed.mediaArtifact,
+        const prepare = (context: Omit<Parameters<typeof prepareKnowledgeMedia>[0], "request">) => catalog
+          ? prepareCatalogMedia({ ...context, request: request as CatalogMediaRequest })
+          : prepareKnowledgeMedia({ ...context, request: request as KnowledgeMediaRequest });
+        const ready = await prepare({ tenantId, chatId, messageId, requestFingerprint: fingerprint, existing: claimed.mediaArtifact,
           commit: artifact => adminDb.runTransaction(async transaction => {
             const messageRef = adminDb.collection("messages").doc(messageId);
             const [job, lock, message] = await Promise.all([transaction.get(doc.ref), transaction.get(lockRef), transaction.get(messageRef)]);
@@ -750,16 +776,18 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         if (!chat.exists || chat.data()?.tenantId !== tenantId) throw new Error("Falha de integridade: conversa do material fora do tenant.");
         const isWhatsApp = !chat.data()?.channel || chat.data()?.channel === "whatsapp";
         const isLocal = chat.data()?.channel === "site_chat";
+        const filename = catalog ? request.filename.replace(/\.[^.]+$/, "") + (ready.artifact.contentType === "image/png" ? ".png" : ".jpg") : request.filename;
         const mediaUrl = isWhatsApp || isLocal ? "" : (await ready.file.getSignedUrl({ version: "v4", action: "read", expires: Date.now() + 3600000, queryParams: { generation: ready.artifact.generation } }))[0];
         const sent = await sendTenantChatMediaLink({ tenantId, chatId, mediaType: request.mediaType, mediaUrl,
           legacyMediaUrl: () => ready.file.getSignedUrl({ version: "v4", action: "read", expires: Date.now() + 3600000,
             queryParams: { generation: ready.artifact.generation } }).then(([url]) => url),
-          ...(isWhatsApp || isLocal ? { deliveryBuffer: ready.buffer, deliveryFilename: request.filename } : {}),
-          storedMediaPath: ready.artifact.storagePath, mediaSize: ready.artifact.size, filename: request.filename,
+          ...(isWhatsApp || isLocal ? { deliveryBuffer: ready.buffer, deliveryFilename: filename } : {}),
+          storedMediaPath: ready.artifact.storagePath, mediaSize: ready.artifact.size, filename,
           contentType: ready.artifact.contentType, deliveryContentType: ready.artifact.contentType, caption: request.caption,
           displayText: request.caption, aiGenerated: true, pauseAi: false, messageId,
           actor: { id: clean(claimed.actorId, 180), name: clean(claimed.actorName, 180) },
-          onDeliveryAttempt: async () => { await assertKnowledgeMediaSource(tenantId, request); await beginDeliveryAttempt(); } });
+          onDeliveryAttempt: async () => { if (catalog) await assertCatalogMediaSource(tenantId, request as CatalogMediaRequest);
+            else await assertKnowledgeMediaSource(tenantId, request as KnowledgeMediaRequest); await beginDeliveryAttempt(); } });
         if (!sent.metaMessageId && chat.data()?.channel !== "site_chat") throw new Error("Confirmacao do material sem identificador. Reconciliacao necessaria.");
         const completed = await completeLease({ status: "completed", completedAt: FieldValue.serverTimestamp(), error: "", errorCode: "", mediaPreparationFailed: false });
         results.push({ jobId: doc.id, status: completed ? "sent" : "skipped" }); continue;
@@ -989,7 +1017,7 @@ async function processChatOutboundJobsInWorker(input?: { limit?: number; jobId?:
         ...(deferredCampaign || deferredAutomation ? { attempts: FieldValue.increment(-1) } : {}),
         reconciliationReason: deliveryAttempted ? "provider_outcome_unknown" : null,
         ...(claimed.kind === "ai_voice" ? { voicePreparationFailed } : {}),
-        ...(claimed.kind === "ai_knowledge_media" ? { mediaPreparationFailed } : {}),
+        ...(["ai_knowledge_media", "ai_catalog_media"].includes(String(claimed.kind)) ? { mediaPreparationFailed } : {}),
       }, messageId ? {
           status: status === "retrying" ? "sending" : status === "dead_letter" ? "failed" : "pending_confirmation",
           deliveryStatus: status === "retrying" ? "queued" : status === "dead_letter" ? "failed" : "confirmation_pending",

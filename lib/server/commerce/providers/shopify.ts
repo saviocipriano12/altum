@@ -279,6 +279,11 @@ export const shopifyProvider: CommerceProvider = {
     return queryShopifyVariantMedia({ connectionId: connection.id, productId, variantId },
       (document, variables) => shopifyRequest(connection, credentials.accessToken || "", document, variables));
   },
+  async lookupProductMedia({ connection, credentials, productId }) {
+    const { queryShopifyProductMedia } = await import("@/lib/shopify-variant-media");
+    return queryShopifyProductMedia({ connectionId: connection.id, productId },
+      (document, variables) => shopifyRequest(connection, credentials.accessToken || "", document, variables));
+  },
   async testConnection({ connection, credentials }) {
     const data = await shopifyRequest(connection, credentials.accessToken || "", "query AltumShop { shop { name } }");
     return { ok: true, accountLabel: cleanCommerceText(record(data.shop).name, 180), detail: "Admin GraphQL API conectada." };

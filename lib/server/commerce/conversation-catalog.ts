@@ -7,6 +7,8 @@ import type { AiConversationRollout } from "@/lib/ai-conversation-rollout";
 import { isExplicitAiTestConversation } from "@/lib/ai-exclusive-test-safety";
 import { merchantAliasSearch, matchingMerchantTag } from "@/lib/catalog-merchant-alias";
 import { shopifyConnectionLease, assertShopifyConnectionLease } from "./shopify-connection-authority";
+import { requestsCatalogPhotos } from "@/lib/shopify-conversation-catalog";
+import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalogConversation,
   usableCommerceContext, selectedCatalogIntent, applySelectedCatalogSize, isLiveCatalogPilotAllowed, catalogFollowup, catalogSocialReply, wantsStoreWebsite,
   welcomeCatalogTurn, resolveStoreWebsite, acceptedCatalogInterpretation, isProtectedCommerceTurn,
@@ -37,7 +39,7 @@ export async function lookupConversationCatalog(input: {
   // A greeting after a pause must not erase the buyer's stored preferences.
   // Only same-lead/selection references survive; every commercial claim still
   // requires a fresh provider lookup before a product or link can be offered.
-  const durable = !recent && !input.resetTopic && (referentialIntent || catalogSocialReply(input.inboundText)) && input.leadId
+  const durable = !recent && !input.resetTopic && (referentialIntent || catalogSocialReply(input.inboundText) || requestsCatalogPhotos(input.inboundText)) && input.leadId
     ? usableCommerceContext(input.context, Date.now(), 90 * 86_400_000) : null;
   const candidate = recent || (durable && (durable.productId || durable.pendingProducts || durable.discovery) && durable.leadId === input.leadId ? durable : null);
   const previous = candidate && (
@@ -86,13 +88,16 @@ export async function lookupConversationCatalog(input: {
     || Boolean(continueSelection && continuation === "purchase_link");
   const websiteRequested = wantsStoreWebsite(input.inboundText)
     || Boolean(!purchaseLinkRequested && compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
-  const contextualFollowup = catalogFollowup(input.inboundText, compatiblePrevious || {
+  const photoRequested = requestsCatalogPhotos(input.inboundText);
+  const followupText = photoRequested ? input.inboundText.replace(/\b(fotos?|imagens?)\b/giu, "") : input.inboundText;
+  const contextualFollowup = catalogFollowup(followupText, compatiblePrevious || {
     connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
   });
   if (contextualFollowup.turn?.status === "unsupported_media") return present(contextualFollowup.turn);
   const followup: ReturnType<typeof catalogFollowup> = contextualFollowup.turn?.status === "unsupported_media"
     ? contextualFollowup : continueSelection && compatiblePrevious?.productId
-    ? { productId: compatiblePrevious.productId } : catalogFollowup(input.inboundText, compatiblePrevious || {
+    ? { productId: compatiblePrevious.productId } : photoRequested && compatiblePrevious?.productId && !interpretedQuery
+    ? { productId: compatiblePrevious.productId } : catalogFollowup(followupText, compatiblePrevious || {
     connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
   });
   if (followup.turn && !browse && !websiteRequested && !interpretedQuery) return present({ ...followup.turn,
@@ -144,6 +149,45 @@ export async function lookupConversationCatalog(input: {
       ? (compatiblePrevious?.requestedText || "").replace(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/gi, "") : compatiblePrevious?.requestedText || "";
     const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : requestText;
     const turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection, purchaseLinkRequested, requestedSize: input.requestedSize });
+    if (photoRequested && turn.context?.productId && !turn.context.pendingProducts) {
+      const productId = turn.context.productId;
+      const photoInput = { connection: connectionConfigFromDoc(connection.id, data), credentials: readCommerceCredentials(data.apiCredentials), productId };
+      const media = turn.variantId && provider.lookupVariantMedia
+        ? await provider.lookupVariantMedia({ ...photoInput, variantId: turn.variantId }) : await provider.lookupProductMedia?.(photoInput);
+      const age = media ? Date.now() - Date.parse(media.checkedAt) : NaN;
+      const valid = media && media.connectionId === connection.id && media.productId === productId && media.mediaComplete &&
+        Number.isFinite(age) && age >= 0 && age <= 30_000 && ("variantId" in media ? media.variantFound && media.productActive && media.variantId === turn.variantId : media.productFound && media.gallerySafe);
+      if (valid && media.images.length) {
+        const lease = shopifyConnectionLease(connection.id, data);
+        await adminDb.runTransaction(tx => assertShopifyConnectionLease(tx, connection.id, input.tenantId, lease));
+        const name = productDisplayName(turn.context.productName);
+        let remaining = media.images;
+        if (input.chatId && /\b(?:mais|outras|outros)\b/i.test(input.inboundText)) {
+          const sent = await adminDb.collection("messages").where("tenantId", "==", input.tenantId).where("chatId", "==", input.chatId)
+            .orderBy("createdAt", "desc").limit(100).get();
+          const seen = new Set(sent.docs.filter(doc => doc.get("sender") === "agent" && ["sent", "delivered", "read"].includes(doc.get("deliveryStatus")) &&
+            doc.get("catalogProductId") === productId && doc.get("catalogConnectionId") === connection.id &&
+            (doc.get("catalogVariantId") || null) === ("variantId" in media ? media.variantId : null)).map(doc => doc.get("catalogMediaId")));
+          remaining = remaining.filter(image => !seen.has(image.mediaId));
+          if (!remaining.length) return present({ ...turn, decision: "respond", status: "product_photos_exhausted", reason: "shopify_live_product_photos_exhausted",
+            verifiedPrice: false, verifiedInventory: false, responseText: "Não encontrei outras fotos desse modelo no catálogo consultado agora.", nextAction: "aguardar_cliente" });
+        }
+        const photos = remaining.slice(0, 3);
+        return present({ ...turn, decision: "respond", status: "product_photos", reason: "shopify_live_product_photos",
+          context: { ...turn.context, awaitingWebsite: false, awaitingPurchaseLink: false },
+          verifiedPrice: false, verifiedInventory: false, verifiedUrls: [], nextAction: "aguardar_cliente",
+          responseText: `Fotos de ${name}.`, catalogMedia: photos.map((image, index) => ({
+            connectionId: connection.id, connectionLease: lease,
+            connectionGeneration: `${connection.createTime!.seconds}:${connection.createTime!.nanoseconds}`,
+            productId, variantId: "variantId" in media ? media.variantId : null, mediaId: image.mediaId, mediaUrl: image.url,
+            checkedAt: media.checkedAt, mediaType: "image", filename: `produto-${index + 1}.jpg`,
+            caption: `${name}${photos.length > 1 ? ` · ${index + 1}/${photos.length}` : ""}` })) });
+      }
+      return present({ ...turn, decision: "respond", status: "product_photos_unavailable", reason: "shopify_live_product_photos_unavailable",
+        verifiedPrice: false, verifiedInventory: false, responseText: media && "gallerySafe" in media && !media.gallerySafe
+          ? "Esse modelo tem variações visuais. Qual cor ou versão você quer ver? Preciso confirmar a foto correspondente."
+          : "Não encontrei uma foto confirmada desse modelo na loja agora. Posso pedir à equipe para conferir.", nextAction: "aguardar_cliente" });
+    }
     if (turn.reason === "shopify_live_purchase_link") {
       const lease = shopifyConnectionLease(connection.id, data);
       await adminDb.runTransaction(async (tx) => {
@@ -208,12 +252,14 @@ export async function lookupConversationCatalog(input: {
 export async function saveConversationCatalogInterest(input: {
   tenantId: string; chatId: string; leadId?: string | null; messageId: string;
   turn: CommerceConversationTurn; allowCrmWrite: boolean;
+  conversationFence?: ConversationCommercialFence;
 }) {
   if (!input.turn.context) return;
   const chatRef = adminDb.collection("chats").doc(input.chatId);
   const leadRef = input.leadId ? adminDb.collection("leads").doc(input.leadId) : null;
   const eventId = `shopify_interest_${createHash("sha256").update(`${input.tenantId}:${input.chatId}:${input.messageId}`).digest("hex").slice(0, 32)}`;
   await adminDb.runTransaction(async (transaction) => {
+    if (input.conversationFence && !await matchesConversationCommercialFence(transaction, input.conversationFence)) throw new Error("COMMERCE_INTEREST_CONTEXT_CHANGED");
     const chat = await transaction.get(chatRef);
     const lead = leadRef ? await transaction.get(leadRef) : null;
     if (!chat.exists || chat.data()?.tenantId !== input.tenantId) return;
