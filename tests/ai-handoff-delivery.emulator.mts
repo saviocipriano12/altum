@@ -1,6 +1,6 @@
 import test, { after, mock } from "node:test";
 import assert from "node:assert/strict";
-import { appendFile } from "node:fs/promises";
+import { appendFile, mkdir } from "node:fs/promises";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab",
   FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "" });
 const { adminDb } = await import("../app/lib/server/firebase-admin.ts");
@@ -253,7 +253,8 @@ test("original incoming handoff finishes its frozen plan without direct resend o
   for (const item of Object.values(finalTail.effects) as Array<{ status: string; effect: { kind: string } }>) assert.equal(item.status, ["automation", "runtime", "memory"].includes(item.effect.kind) ? "cancelled" : "done");
   await processAiJobNow(queued.jobId);
   assert.equal((await adminDb.collection("messages").where("tenantId", "==", tenantId).where("chatId", "==", input.chatId).where("sender", "==", "agent").get()).size, 1);
-  await appendFile(process.env.L01_EVIDENCE! + "/lab/related-handoff-contract.jsonl", JSON.stringify({ before, after: { root, tail: finalTail, state, messages: messages.docs.map(doc => ({ id: doc.id, ...doc.data() })) }, replayMessageCount: 1, realProviderCalls: 0 }) + "\n");
+  if (process.env.L01_EVIDENCE) await mkdir(process.env.L01_EVIDENCE + "/lab", { recursive: true });
+  if (process.env.L01_EVIDENCE) await appendFile(process.env.L01_EVIDENCE + "/lab/related-handoff-contract.jsonl", JSON.stringify({ before, after: { root, tail: finalTail, state, messages: messages.docs.map(doc => ({ id: doc.id, ...doc.data() })) }, replayMessageCount: 1, realProviderCalls: 0 }) + "\n");
 });
 
 test("a buyer can accept the assistant's sales handoff after 49 hours and the customer acknowledgement follows the recorded task", async t => {

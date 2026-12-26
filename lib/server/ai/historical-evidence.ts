@@ -27,7 +27,8 @@ export function needsHistoricalEvidence(text: string, previousAt?: unknown) {
 
 /** Excerpts, never a fabricated summary. Adjacent turns preserve the question
  * behind a short answer. Current turns remain in their normal history window. */
-export function selectHistoricalEvidence(rows: DocumentSnapshot[], recentIds: ReadonlySet<string>, inboundText: string) {
+export function selectHistoricalEvidence(rows: DocumentSnapshot[], recentIds: ReadonlySet<string>, inboundText: string, maxSources = 12) {
+  const capacity = Math.max(0, Math.min(12, Math.floor(maxSources)));
   const tokens = termsFor(inboundText);
   const old = rows.filter(row => !recentIds.has(row.id));
   const scored = old.map((row, index) => {
@@ -48,9 +49,9 @@ export function selectHistoricalEvidence(rows: DocumentSnapshot[], recentIds: Re
   const ranked = scored.filter(item => item.text && item.score > 0).sort((a, b) => b.score - a.score || b.index - a.index);
   const selected = new Set<number>();
   for (const item of ranked) {
-    if (selected.size >= 9) break;
-    for (const index of [item.index - 1, item.index, item.index + 1]) {
-      if (index >= 0 && index < scored.length && scored[index].text && selected.size < 12) selected.add(index);
+    if (selected.size >= Math.min(capacity, 9)) break;
+    for (const index of [item.index, item.index - 1, item.index + 1]) {
+      if (index >= 0 && index < scored.length && scored[index].text && selected.size < capacity) selected.add(index);
     }
   }
   let remaining = 12_000;

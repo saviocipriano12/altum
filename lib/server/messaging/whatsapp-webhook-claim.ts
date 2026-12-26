@@ -19,7 +19,7 @@ export function whatsappWebhookEventRef(tenantId: string, phoneNumberId: string,
 }
 
 export function isProcessedWhatsAppWebhookClaim(data?: FirebaseFirestore.DocumentData) {
-  return ["processed", "processed_out_of_order", "processed_opt_out"].includes(String(data?.status || "").toLowerCase());
+  return ["processed", "processed_out_of_order", "processed_opt_out", "identity_review"].includes(String(data?.status || "").toLowerCase());
 }
 
 export function isLiveWhatsAppWebhookClaim(data?: FirebaseFirestore.DocumentData) {

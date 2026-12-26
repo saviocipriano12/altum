@@ -25,8 +25,10 @@ import {
 import {
   isSupersededConversationTurn,
   resolveConversationDebounceMs,
+  pilotSettleDelay,
   remainingConversationSettleMs,
 } from "@/lib/server/ai/turn-coordinator";
+import { configuredServiceProfile } from "@/lib/ai-service-pilot";
 import { prepareConversationTurn, writeConversationTurn } from "@/lib/server/ai/conversation-turn-store";
 import { assertChatStateScope, ChatStateIdentityError, ChatStateContextError } from "@/lib/chat-state-scope";
 import { getChatStateDocId } from "@/lib/server/chat-state-identity";
@@ -407,7 +409,10 @@ export async function enqueueIncomingMessageJob(
     overrideMs: input.debounceMs,
     configuredMs: process.env.ALTUM_AI_CONVERSATION_DEBOUNCE_MS,
   });
-  const settleAt = new Date(Date.now() + debounceMs);
+  const queuedAt = Date.now();
+  const adaptive = input.source === "webhook_whatsapp" && input.debounceMs === undefined &&
+    process.env.ALTUM_AI_CONVERSATION_DEBOUNCE_MS === undefined &&
+    configuredServiceProfile({ tenantId, chatId }, process.env.CYPRIAN_SERVICE_PILOT);
 
   const jobRef = adminDb.collection("jobs").doc(jobId);
   const result = await adminDb.runTransaction(async (tx) => {
@@ -419,6 +424,11 @@ export async function enqueueIncomingMessageJob(
     const belongs = (row: FirebaseFirestore.DocumentData | undefined) => row?.tenantId === tenantId && row?.chatId === chatId;
     // createdAt is the normalizer's effective ordering clock, including future
     // skew handling. The raw provider clock must not bypass that normalization.
+    const row = incoming.data();
+    const waitMs = adaptive && belongs(row) && row?.sender === "client" ? pilotSettleDelay({
+      nowMs:queuedAt, savedAtMs:incoming.createTime?.toMillis(), debounceMs, type:row.type, text:row.text,
+    }) : debounceMs;
+    const settleAt = new Date(queuedAt + waitMs);
     const incomingAt = belongs(incoming.data()) ? persistedMessageOrderMs(incoming.data()?.createdAt) : 0;
     const latestAt = (belongs(latest?.data()) ? persistedMessageOrderMs(latest?.data()?.createdAt) : 0)
       || persistedMessageOrderMs(turn.snapshot.data()?.latestMessageCreatedAtMs);
@@ -450,6 +460,7 @@ export async function enqueueIncomingMessageJob(
         maxAttempts,
         priority,
         availableAt: settleAt,
+        settleDelayMs: waitMs,
         lockedAt: null,
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),

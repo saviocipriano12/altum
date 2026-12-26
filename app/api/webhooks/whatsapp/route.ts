@@ -1,3 +1,4 @@
+import { verifyInboundPhone, holdIdentityConflict, IntakeIdentityConflict } from "@/lib/server/messaging/inbound-identity-review";
 import { after, NextResponse } from "next/server";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -8,7 +9,7 @@ import {
   getWhatsAppChannelByVerifyToken,
   verifyMetaSignature,
 } from "@/app/lib/server/whatsapp-channel";
-import { normalizePhone } from "@/app/lib/server/phone";
+import { normalizePhone, normalizePhoneBR } from "@/app/lib/server/phone";
 import { processAiJobAfterSettle, triggerAiQueueWorker } from "@/lib/server/ai/queue";
 import { observeCommittedInboundMessage } from "@/lib/server/commercial-os/observation-job";
 import { runQueuedCommercialCaseWork } from "@/lib/server/commercial-os/case-work-queue";
@@ -165,25 +166,24 @@ function extractWhatsappStatusEvents(valueObj: Record<string, unknown> | undefin
 
 
 async function resolveLeadOwner(phone: string, tenantId: string, phoneIncludesCountryCode = false) {
-  const contact = await findContactProfile({ tenantId, phone, phoneIncludesCountryCode });
+  const [contact, scopedSnap] = await Promise.all([
+    findContactProfile({tenantId,phone,phoneIncludesCountryCode}),
+    adminDb.collection("leads").where("telefone","==",phone).where("tenantId","==",tenantId).limit(2).get(),
+  ]);
+  if (scopedSnap.size > 1) throw new IntakeIdentityConflict("Telefone com múltiplos cadastros.", "ambiguous");
   const contactLeadId = cleanString(contact?.primaryLeadId || contact?.leadId, 180);
   if (contactLeadId) {
-    const contactLead = await adminDb.collection("leads").doc(contactLeadId).get();
-    if (contactLead.exists && cleanString(contactLead.data()?.tenantId, 180) === tenantId) {
-      return {
-        ownerId: cleanString(contactLead.data()?.ownerId, 180) || null,
-        leadId: contactLead.id,
-        tenantId,
-      };
+    if (contactLeadId.includes("/") || (scopedSnap.size && scopedSnap.docs[0].id !== contactLeadId)) {
+      throw new IntakeIdentityConflict("Perfil e telefone apontam para cadastros diferentes.");
     }
+    const linked = scopedSnap.docs[0] || await adminDb.collection("leads").doc(contactLeadId).get();
+    if (!linked.exists) throw new IntakeIdentityConflict("Cadastro ausente.", "missing");
+    const normalize = phoneIncludesCountryCode || linked.get("phoneIncludesCountryCode") === true ? normalizePhone : normalizePhoneBR;
+    if (linked.get("tenantId") !== tenantId || normalize(String(linked.get("telefone") || "")) !== normalize(phone)) {
+      throw new IntakeIdentityConflict("Perfil sem telefone correspondente.");
+    }
+    return {ownerId:cleanString(linked.get("ownerId"),180) || null,leadId:linked.id,tenantId};
   }
-  const scopedSnap = await adminDb
-    .collection("leads")
-    .where("telefone", "==", phone)
-    .where("tenantId", "==", tenantId)
-    .limit(1)
-    .get();
-
   if (!scopedSnap.empty) {
     const leadDoc = scopedSnap.docs[0];
     const leadData = leadDoc.data() as { ownerId?: string; tenantId?: string };
@@ -192,24 +192,6 @@ async function resolveLeadOwner(phone: string, tenantId: string, phoneIncludesCo
       leadId: leadDoc.id,
       tenantId: leadData.tenantId || tenantId,
     };
-  }
-
-  if (tenantId === "ALTUM_AGENCY") {
-    const legacySnap = await adminDb
-      .collection("leads")
-      .where("telefone", "==", phone)
-      .limit(1)
-      .get();
-
-    if (!legacySnap.empty) {
-      const leadDoc = legacySnap.docs[0];
-      const leadData = leadDoc.data() as { ownerId?: string; tenantId?: string };
-      return {
-        ownerId: leadData.ownerId || null,
-        leadId: leadDoc.id,
-        tenantId: leadData.tenantId || tenantId,
-      };
-    }
   }
 
   return {
@@ -264,7 +246,7 @@ async function claimWebhookEvent(input: {
       ...(currentExists ? {} : { createdAt: data?.createdAt ?? now }) }, { merge: true });
 
     const status = String(data?.status || "").toLowerCase();
-    return { shouldProcess: true, eventRef,
+    return { shouldProcess: true, eventRef, attempt: attempts + 1,
       reason: !data ? "claimed_new" : status === "failed" ? "reclaimed_failed" : "reclaimed_stale" };
   });
   if (result.reason === "resume_admission") {
@@ -380,6 +362,7 @@ async function persistGenericWhatsAppInbound(input: {
     identityId: whatsappChatIdentityId({ tenantId, channelId: input.channel.id, phone: from }) };
   const unlinked = !isGroup && await isInboundOpportunityUnlinked(opportunityScope);
   const ownerFromLead = isGroup || unlinked ? { leadId: null, ownerId: null } : await resolveLeadOwner(from, tenantId);
+  if (!isGroup && !unlinked) await verifyInboundPhone(tenantId, from, false, ownerFromLead.leadId);
   let resolvedLeadId = ownerFromLead.leadId;
   const personalOwner = input.channel.channelScope === "personal" && input.channel.ownerUserId
     ? { userId: input.channel.ownerUserId, name: input.channel.ownerUserName || await resolveOwnerName(input.channel.ownerUserId) || "Vendedor" } : null;
@@ -674,6 +657,11 @@ async function persistGenericWhatsAppInbound(input: {
     outOfOrder,
   };
   } catch (error) {
+    if (error instanceof IntakeIdentityConflict) {
+      return holdIdentityConflict(claim.eventRef, inbound, error,
+        input.channel.channelScope === "personal" ? input.channel.ownerUserId || "unassigned" : null,
+        "attempt" in claim ? claim.attempt : undefined);
+    }
     await markClaimFailed(claim.eventRef);
     throw error;
   }
@@ -971,11 +959,13 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
     }
 
     eventRef = claim.eventRef;
+    try {
 
     const opportunityScope = { tenantId, channelId: channel.id, contact: from, channel: "whatsapp" as const,
       identityId: whatsappChatIdentityId({ tenantId, channelId: channel.id, phone: from }) };
     const unlinked = await isInboundOpportunityUnlinked(opportunityScope);
     const ownerFromLead = unlinked ? { leadId: null, ownerId: null } : await resolveLeadOwner(from, tenantId, true);
+    if (!unlinked) await verifyInboundPhone(tenantId, from, true, ownerFromLead.leadId);
     let resolvedLeadId = ownerFromLead.leadId;
     const personalOwner = channel.channelScope === "personal" && channel.ownerUserId
       ? { userId: channel.ownerUserId, name: channel.ownerUserName || await resolveOwnerName(channel.ownerUserId) || "Vendedor" } : null;
@@ -1223,6 +1213,12 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
       outOfOrder,
     });
     } catch (error) {
+      if (!(error instanceof IntakeIdentityConflict)) throw error;
+      return NextResponse.json(await holdIdentityConflict(eventRef, inbound, error,
+        channel.channelScope === "personal" ? channel.ownerUserId || "unassigned" : null,
+        "attempt" in claim ? claim.attempt : undefined));
+    }
+  } catch (error) {
     await markClaimFailed(eventRef);
 
     console.error("Erro no webhook WhatsApp:", error);
@@ -1236,7 +1232,7 @@ async function markClaimFailed(ref: DocumentReference | null) {
   if (!ref) return;
   await adminDb.runTransaction(async tx => {
     const snap = await tx.get(ref);
-    if (!snap.exists || ["processed", "processed_out_of_order", "processed_opt_out"].includes(String(snap.data()?.status))) return;
+    if (!snap.exists || ["processed", "processed_out_of_order", "processed_opt_out", "identity_review"].includes(String(snap.data()?.status))) return;
     tx.set(ref, { status: "failed", lastError: "INBOUND_ADMISSION_FAILED", failedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
   });
 }

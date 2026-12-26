@@ -36,7 +36,12 @@ test("retrieves a month-old answer beyond 80 turns with its question; edited/del
   const input = { tenantId, chatId: chat.id, leadId: lead.id, source: anchor, chatBornAt: (await chat.get()).createTime, conversationFence: fence };
   const recent = await readConversationThroughSource(input); assert.equal(recent.length, 80); assert.ok(!recent.some(row => row.id === answer.id));
   const older = await readConversationThroughSource({ ...input, historyLimit: 500 }); assert.equal(older.length, 183);
-  const evidence = selectHistoricalEvidence(older, new Set(recent.map(row => row.id)), anchor.get("text"));
+  const ids = new Set(recent.map(row => row.id));
+  const evidence = selectHistoricalEvidence(older, ids, anchor.get("text"));
+  const limited = selectHistoricalEvidence(older, ids, anchor.get("text"), 2);
+  assert.ok(limited.excerpts.length <= 2);
+  assert.deepEqual(limited.excerpts.map(e=>e.messageId), limited.sources.map(s=>s.id));
+  assert.equal(selectHistoricalEvidence(older, ids, anchor.get("text"), 0).excerpts.length, 0);
   assert.equal(evidence.completeHistory, false); assert.match(JSON.stringify(evidence.excerpts), /Vitória/); assert.doesNotMatch(JSON.stringify(evidence.excerpts), /LOCAL PRIVADO/);
   assert.deepEqual(evidence.excerpts.slice(0, 2).map(row => row.messageId), [question.id, answer.id]);
   assert.ok(evidence.excerpts.length <= 12);

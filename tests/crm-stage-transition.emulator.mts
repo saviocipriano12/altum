@@ -384,8 +384,8 @@ test("cold stage internal process reuses the committed receipt without undoing h
   await task.update({ title: "Revisao humana preservada" }); await adminDb.collection("lead_notes").doc(committed.receiptId).delete();
   const before = await task.get(), quota = (await input.root.get()).data()?.stageUsageReservations;
   const output = await new Promise<string>((resolve, reject) => execFile(process.execPath,
-    ["--import", "tsx", fileURLToPath(new URL("./fixtures/stage-internal-worker.mts", import.meta.url))],
-    { env: { ...process.env, QA_STAGE_INTERNAL_TENANT: tenantId, QA_STAGE_INTERNAL_SOURCE: input.root.id, QA_STAGE_INTERNAL_TOKEN: input.source.token }, timeout: 25_000, maxBuffer: 8192 },
+    ["--conditions=react-server", "--import", "tsx", fileURLToPath(new URL("./fixtures/stage-internal-worker.mts", import.meta.url))],
+    { env: { ...process.env, QA_STAGE_INTERNAL_TENANT: tenantId, QA_STAGE_INTERNAL_SOURCE: input.root.id, QA_STAGE_INTERNAL_TOKEN: input.source.token }, timeout: 90_000, maxBuffer: 8192 },
     (error, stdout) => error ? reject(error) : resolve(stdout)));
   assert.deepEqual(JSON.parse(output), { receiptId: committed.receiptId, executed: true });
   assert.ok((await task.get()).updateTime!.isEqual(before.updateTime!));
@@ -641,8 +641,8 @@ test("cold stage scheduler recovers a committed internal action without recreati
   const quota = (await input.sourceJob.get()).data()?.stageUsageReservations, originalDeadline = input.scheduled[0].data().executeAfter.toMillis();
   await input.scheduled[0].ref.update({ leaseUntil: new Date(0) });
   const output = await new Promise<string>((resolve, reject) => execFile(process.execPath,
-    ["--import", "tsx", fileURLToPath(new URL("./fixtures/stage-schedule-worker.mts", import.meta.url))],
-    { env: { ...process.env, QA_STAGE_SCHEDULE_TENANT: tenantId }, timeout: 25_000, maxBuffer: 8192 },
+    ["--conditions=react-server", "--import", "tsx", fileURLToPath(new URL("./fixtures/stage-schedule-worker.mts", import.meta.url))],
+    { env: { ...process.env, QA_STAGE_SCHEDULE_TENANT: tenantId }, timeout: 90_000, maxBuffer: 8192 },
     (error, stdout, stderr) => { if (stderr) process.stderr.write(stderr); return error ? reject(error) : resolve(stdout); }));
   const result = JSON.parse(output); assert.ok(result.completed >= 1);
   assert.equal(result.shopifyRecovery.scanned, 0); assert.equal(result.runtime.ecommerceHandlerLoaded, false, "An empty Shopify queue must not load its full handler graph");

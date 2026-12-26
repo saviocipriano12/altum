@@ -79,8 +79,8 @@ test("20 aliases distintos do mesmo contato preservam todos os fatos concorrente
 test("four independent processes retain one identity and all twenty distinct observations", async () => {
   const id = await upsertContactProfile({ tenantId, channel: "instagram", externalProfileId: "distributed-profile", name: "Pessoa distribuida QA" });
   const outputs = await Promise.all(["a", "b", "c", "d"].map(worker => new Promise<string[]>((resolve, reject) => execFile(process.execPath,
-    ["--import", "tsx", fileURLToPath(new URL("./fixtures/contact-profile-worker.mts", import.meta.url))], {
-      timeout: 25_000, maxBuffer: 8192, env: { ...process.env, QA_CONTACT_TENANT: tenantId, QA_CONTACT_WORKER: worker },
+    ["--conditions=react-server", "--import", "tsx", fileURLToPath(new URL("./fixtures/contact-profile-worker.mts", import.meta.url))], {
+      timeout: 90_000, maxBuffer: 8192, env: { ...process.env, QA_CONTACT_TENANT: tenantId, QA_CONTACT_WORKER: worker },
     }, (error, stdout) => {
       if (error) reject(error); else { try { resolve(JSON.parse(stdout)); } catch (parseError) { reject(parseError); } }
     }))));

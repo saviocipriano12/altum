@@ -31,7 +31,9 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
       id: "gid://shopify/ProductVariant/9011", product: { id: "gid://shopify/Product/901", status: "ACTIVE", options: [{ name: "Tamanho" }],
         media: { pageInfo: { hasNextPage: false }, nodes: [{ id: "gid://shopify/MediaImage/800", image: { url: "https://fictional.invalid/photo.jpg" } }] } },
       media: { pageInfo: { hasNextPage: false }, nodes: [] } } } });
-    if (guided) assert.ok(["gid://shopify/Product/901", "gid://shopify/Product/902"].includes(body.variables.id) || body.variables.query === "status:active");
+    const scoped = /title:aurora/i.test(body.variables.query || "");
+    if (scoped) assert.match(body.variables.query,/title:camisa/i);
+    else if (guided) assert.ok(["gid://shopify/Product/901", "gid://shopify/Product/902"].includes(body.variables.id) || body.variables.query === "status:active");
     else if (!body.variables.query) assert.equal(body.variables.id, "gid://shopify/Product/901", "continuation reads the authorized product, never a query from conversational filler");
     else assert.equal(body.variables.query, "status:active", "browse reads one bounded active catalog sample without guessed product names");
     const product = {
@@ -41,6 +43,11 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
         availableForSale: true, inventoryQuantity: 3, sellableOnlineQuantity: 3, inventoryPolicy: "DENY",
       })) },
     };
+    if (scoped) {
+      const extra = {...product, id:"gid://shopify/Product/902",title:"Camisa Aurora branca",
+        variants:{...product.variants,nodes:product.variants.nodes.filter(v=>v.title!=="G")}};
+      return Response.json({data:{shop:{currencyCode:"BRL"},products:{pageInfo:{hasNextPage:false},nodes:[product,extra]}}});
+    }
     if (guided) {
       const nodes = ["Aurora", "Horizonte", "Polo", "Luxo"].map((name, i) => ({ ...product,
         id: "gid://shopify/Product/" + (901+i), title: name, onlineStoreUrl: "https://fictional.invalid/products/" + name.toLowerCase(),
@@ -93,6 +100,10 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
     assert.equal(media?.catalogMedia?.[0].productId, context.productId);
     assert.doesNotMatch(media!.responseText, /R\$|149,90|169,90/);
     assert.equal(requests.length, count + 2, "a media request reads only the selected product and its actual media");
+    const both = await lookupConversationCatalog({...base, inboundText:"Quais tamanhos tem? Pode mandar a foto?"});
+    assert.equal(both?.verifiedInventory,true);
+    assert.match(both!.responseText,/M, G, GG/);
+    assert.equal(both?.catalogMedia?.[0].productId,context.productId);
     count = requests.length;
     assert.equal(await lookupConversationCatalog({ ...base, inboundText: "Confirmar pagamento",
       continuation: { action: "purchase_link", evidence: "Confirmar pagamento", confidence: 0.99 } }), null);
@@ -102,6 +113,32 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
     assert.equal(browse?.context?.selection.Tamanho, "GG"); assert.equal(browse?.variantId, "gid://shopify/ProductVariant/9012");
     assert.match(browse!.responseText, /169,90/);
     assert.equal(requests.at(-1)?.query, "status:active");
+    const inboundText = "Legal, hoje eu estou procurando uma camisa do Aurora você tem ?";
+    const named = await lookupConversationCatalog({...base,inboundText,requestedSize:"GG",
+      browse:{confidence:1,evidence:inboundText},context:{...context,updatedAt:new Date().toISOString()}});
+    assert.equal(named?.context?.pendingProducts?.length,2);
+    assert.match(String(requests.at(-1)?.query),/title:aurora/i);
+    assert.doesNotMatch(named!.responseText,/tamanho GG/);
+    const filtered = await lookupConversationCatalog({...base,inboundText:"Tem camisa do Aurora no tamanho G?",requestedSize:"GG"});
+    assert.equal(filtered?.context?.productId,"gid://shopify/Product/901");
+    assert.equal(filtered?.context?.selection.Tamanho,"G");
+    const absent = await lookupConversationCatalog({...base,inboundText:"Tem camisa do Aurora no tamanho P?"});
+    assert.match(absent!.responseText,/Não consegui confirmar o tamanho P/);
+    assert.equal(absent?.verifiedInventory,false);
+    const sizes = "Então, qual o tamanho que você tem disponível? Você tem foto dela?";
+    for (const menu of [named!.context!,{ ...named!.context!,searchQuery:undefined,
+        pendingProducts:[{id:"gid://shopify/Product/910",name:"Camisa errada"}]}]) {
+      const sizeTurn = await lookupConversationCatalog({...base,context:{...menu,leadId:base.leadId,commercialSelectionId:base.commercialSelectionId},inboundText:sizes});
+      assert.equal(sizeTurn?.context?.awaitingPhotoChoice,true);
+      assert.equal(sizeTurn?.verifiedInventory,true);
+      assert.match(sizeTurn!.responseText,/M, G, GG/);
+      assert.doesNotMatch(sizeTurn!.responseText,/errada/);
+      assert.match(sizeTurn!.responseText,/foto/);
+      assert.equal(sizeTurn?.catalogMedia,undefined);
+      const photoOnly = await lookupConversationCatalog({...base,context:{...menu,leadId:base.leadId,commercialSelectionId:base.commercialSelectionId},inboundText:"Você tem foto dela?"});
+      assert.equal(photoOnly?.context?.awaitingPhotoChoice,true);
+      assert.equal(photoOnly?.catalogMedia,undefined);
+    }
     guided = true;
     const chat = db.collection("chats").doc(base.chatId), lead = db.collection("leads").doc(base.leadId);
     refs.push(chat, lead);

@@ -1,3 +1,4 @@
+import { IntakeIdentityConflict } from "./messaging/inbound-identity-review";
 import { createHash } from "node:crypto";
 import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/app/lib/server/firebase-admin";
@@ -181,7 +182,7 @@ type IntakeIdentity = {
 
 async function findExistingLead(input: IntakeIdentity, tx?: FirebaseFirestore.Transaction) {
   if (!input.channel && (input.externalProfileId || canMatchBySourceId(input.sourceType, input.sourceId))) {
-    throw new Error("Identidade de origem sem escopo verificavel; informar canal antes de continuar.");
+    throw new IntakeIdentityConflict("Identidade de origem sem escopo verificavel; informar canal antes de continuar.");
   }
   const selectors = [
     { field: "sourceId", value: canMatchBySourceId(input.sourceType, input.sourceId) ? input.sourceId : "", scoped: true },
@@ -209,7 +210,7 @@ async function findExistingLead(input: IntakeIdentity, tx?: FirebaseFirestore.Tr
       if (selector.field === "sourceId" && sourceType && sourceType !== input.sourceType) return false;
       if (channel && channel !== input.channel) return false;
       if (!channel || !input.channel || (selector.field === "sourceId" && !sourceType)) {
-        throw new Error("Identidade de origem sem escopo verificavel; revisar cadastro antes de continuar.");
+        throw new IntakeIdentityConflict("Identidade de origem sem escopo verificavel; revisar cadastro antes de continuar.");
       }
       return true;
       }));
@@ -221,21 +222,21 @@ async function findExistingLead(input: IntakeIdentity, tx?: FirebaseFirestore.Tr
   if (!matches.size) return null;
   const anchors = [...matches.values()].filter(doc => doc.data().recordKind !== "opportunity");
   if (!anchors.length) throw new Error("Contexto de oportunidade necessario: uma negociacao nao pode substituir o cadastro de entrada do cliente.");
-  if (anchors.length > 1) throw new Error("Identidade ambigua ou conflitante no intake; revisar cadastros antes de continuar.");
+  if (anchors.length > 1) throw new IntakeIdentityConflict("Identidade ambigua ou conflitante no intake; revisar cadastros antes de continuar.");
   const anchor = anchors[0], canonical = contactLinkReader(input.tenantId, tx);
   let requiresOpportunityContext = false;
   if (anchor.data().contactId) {
     const person = await canonical(anchor.data().contactId), linked = contactLinkedLeadIds(person.data()!);
-    if (!linked.includes(anchor.id)) throw new Error("Identidade conflitante: cadastro sem vinculo reciproco com o cliente.");
+    if (!linked.includes(anchor.id)) throw new IntakeIdentityConflict("Identidade conflitante: cadastro sem vinculo reciproco com o cliente.");
     requiresOpportunityContext = linked.some(id => id !== anchor.id);
     for (const candidate of matches.values()) {
       if (candidate.id === anchor.id) continue;
       if (!candidate.data().contactId || (await canonical(candidate.data().contactId)).id !== person.id || !linked.includes(candidate.id)) {
-        throw new Error("Identidade conflitante no intake; identificadores apontam para clientes diferentes.");
+        throw new IntakeIdentityConflict("Identidade conflitante no intake; identificadores apontam para clientes diferentes.");
       }
     }
   } else if (matches.size > 1) {
-    throw new Error("Identidade conflitante no intake; revisar vinculos do cliente antes de continuar.");
+    throw new IntakeIdentityConflict("Identidade conflitante no intake; revisar vinculos do cliente antes de continuar.");
   }
   return { snapshot: anchor, requiresOpportunityContext };
 }
@@ -656,24 +657,24 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
     const data = snapshot.data()!;
     if (data.tenantId !== tenantId || data.kind !== "intake_identity" || data.protocolVersion !== 1
       || data.field !== bindings[index].field || typeof data.leadId !== "string" || !/^[^/]{1,220}$/.test(data.leadId)) {
-      throw new Error("Vinculo de identidade invalido; revisar intake.");
+      throw new IntakeIdentityConflict("Vinculo de identidade invalido; revisar intake.");
     }
     mappedIds.add(data.leadId);
   }
-  if (mappedIds.size > 1) throw new Error("Identidade conflitante entre vinculos persistidos; revisar intake.");
+  if (mappedIds.size > 1) throw new IntakeIdentityConflict("Identidade conflitante entre vinculos persistidos; revisar intake.");
   const selected = existingLead ? await tx.get(existingLead.snapshot.ref) : null;
-  if (selected && (!selected.exists || selected.data()?.tenantId !== tenantId)) throw new Error("Lead selecionado foi excluido ou mudou de empresa; revisar intake.");
+  if (selected && (!selected.exists || selected.data()?.tenantId !== tenantId)) throw new IntakeIdentityConflict("Lead selecionado foi excluido ou mudou de empresa; revisar intake.");
   const currentMatch = await findExistingLead(identity, tx);
   if (existingLead && currentMatch?.snapshot.id !== existingLead.snapshot.id) {
-    throw new Error("Identidade mudou durante o intake; revisar entrada antes de continuar.");
+    throw new IntakeIdentityConflict("Identidade mudou durante o intake; revisar entrada antes de continuar.");
   }
   const mappedId = mappedIds.values().next().value;
-  if (mappedId && currentMatch?.snapshot.id !== mappedId) throw new Error("Identidade vinculada mudou ou esta ausente/excluida; revisar intake.");
+  if (mappedId && currentMatch?.snapshot.id !== mappedId) throw new IntakeIdentityConflict("Identidade vinculada mudou ou esta ausente/excluida; revisar intake.");
   const leadRef = currentMatch?.snapshot.ref || proposedLeadRef;
   const requiresOpportunityContext = currentMatch?.requiresOpportunityContext === true;
   const latest = selected?.id === leadRef.id ? selected : await tx.get(leadRef);
-  if (latest.exists && latest.data()?.tenantId !== tenantId) throw new Error("Identidade de outra empresa; revisar intake.");
-  if (!currentMatch && latest.exists) throw new Error("Identidade mudou durante criacao; revisar intake.");
+  if (latest.exists && latest.data()?.tenantId !== tenantId) throw new IntakeIdentityConflict("Identidade de outra empresa; revisar intake.");
+  if (!currentMatch && latest.exists) throw new IntakeIdentityConflict("Identidade mudou durante criacao; revisar intake.");
   const created = !latest.exists;
   const existingData = latest.exists ? latest.data() as Record<string, unknown> : {};
   const storedPhone = clean(existingData.telefone, 40);
@@ -691,7 +692,7 @@ export async function recordInboundLead(input: RecordInboundLeadInput,
     const accepted = binding.field === "email"
       ? clean(existingData.email, 180).toLowerCase() || email
       : normalizeStoredPhone(storedPhone) || telefone;
-    if (bindingSnapshots[index].exists && accepted !== binding.value) throw new Error("Identidade vinculada mudou; revisar intake.");
+    if (bindingSnapshots[index].exists && accepted !== binding.value) throw new IntakeIdentityConflict("Identidade vinculada mudou; revisar intake.");
     return accepted === binding.value;
   });
   let initialStage = clean(existingData.pipelineStage || existingData.stage, 180);

@@ -1,5 +1,5 @@
 import { selectLiveCatalogVariant, shopifyVariantProductUrl, type LiveCatalogProduct, type LiveCatalogResult } from "./shopify-live-catalog";
-import { validBrief, type ShoppingBrief } from "./catalog-discovery";
+import { buyerCeiling, validBrief, type ShoppingBrief } from "./catalog-discovery";
 
 export type CommerceConversationContext = {
   connectionId: string; productId: string; productName: string;
@@ -15,6 +15,7 @@ export type CommerceConversationContext = {
   awaitingWebsite?: boolean;
   awaitingPurchaseLink?: boolean;
   awaitingTeam?: boolean;
+  awaitingPhotoChoice?: boolean;
   alternativesOffered?: boolean;
   searchQuery?: string;
   candidatesComplete?: boolean;
@@ -220,6 +221,119 @@ export function acceptedCatalogInterpretation(value: unknown, inboundText: strin
   const specs = /^(?:titular|reserva|torcedor|jogador|masculin[oa]|feminin[oa]|infantil|longa|curta|\d{2,4}[-/]\d{2,4})$/;
   if (terms.some((term) => specs.test(term) && !source.includes(term))) return null;
   return query || null;
+}
+
+export function declinesCatalogPhotos(text:string) {
+  const value=normalize(text);
+  return /\b(?:so|apenas|somente) (?:por )?texto\b|\b(?:sem|dispenso|nada de|nao)(?: (?:me|precisa|preciso|de|da|das|envie|envia|mande|manda|mandar|enviar|receber|mostrar|mostre|ver|quero|mais|uma|as?|nenhuma|outras?))*\s+(?:fotos?|imagens?|imagem)\b|\b(?:fotos?|imagens?|imagem) nao\b/.test(value);
+}
+
+// A stale photo menu is not consent after the customer switched to text.
+// Only a more recent explicit media request can reopen it.
+export function catalogPhotosDeclined(text:string, history?:readonly {sender:string;text:string}[]) {
+  if (declinesCatalogPhotos(text)) return true;
+  if (requestsCatalogPhotos(text)) return false;
+  for (const message of [...(history ?? [])].reverse()) {
+    if (message.sender !== "client") continue;
+    if (declinesCatalogPhotos(message.text)) return true;
+    if (requestsCatalogPhotos(message.text)) return false;
+  }
+  return false;
+}
+
+function correctedGarment(text:string) {
+  const marker = /(?:^|[,.!?\n]\s*)(?:na verdade|corrigindo|quis dizer|melhor dizendo)[,: ]+(?:[eé] |quero )?(?:a )?(?:do|da|dos|das) +([^,.!?\n]+)/giu;
+  const correction = [...text.matchAll(marker)].at(-1);
+  const garment = text.match(/\b(camisas?|camisetas?|uniformes?)\s+(?:do|da|dos|das)\s+/iu);
+  return correction && garment && (correction.index ?? 0) > (garment.index ?? 0)
+    ? garment[1]+" do "+correction[1] : text;
+}
+
+export function garmentConstraints(text:string) {
+  const value=normalize(text);
+  const refusal=/\b(?:nao (?:quero|gostei|preciso|me mostre)|esquece|dispenso) (?:d?[ao] )?(?:camisas?|camisetas?|uniformes?)\b/.test(value);
+  const ambiguous=/\b(?:camisas?|camisetas?|uniformes?) (?:do|da|dos|das) .{1,75}?\s+(?:e|ou) (?:d[ao]s? )?[\w-]+/.test(value) &&
+    !/\b(?:e|ou) (?:quanto|qual|quais|tem|quero|preciso|pode|me|manda|fotos?|tamanhos?|valor|preco|frete|link)\b/.test(value);
+  const limit=value.match(/\bate\s+(?:r\$\s*)?(\d{1,6})(?:[,.](\d{2}))?(?:\s+reais)?(?:[?!. ]*$)/);
+  return {refusal,ambiguous,ceiling:buyerCeiling(text) ?? (limit ? Number(limit[1])*100+Number(limit[2]||0) : null)};
+}
+
+// Only split two explicit names. Never guess where a compound club name ends.
+export function pairedGarmentSearch(text:string) {
+  const match = text.trim().match(/^(?:(?:tem|quero|vocês têm|voces tem) +)?(camisas?|camisetas?|uniformes?) +d[ao]s? +([\p{L}\d-]+(?: +[\p{L}\d-]+){0,4}) +(?:e|ou) +d[ao]s? +([\p{L}\d-]+(?: +[\p{L}\d-]+){0,4})[?.! ]*$/iu);
+  if (!match || /\b(?:nao|exceto|menos|quero falar|tamanho|ate|sem|por|para|com|pix|fotos?|troca|defeito|suporte)\b/.test(normalize(text))) return null;
+  const one = namedGarmentSearch(match[1]+" do "+match[2]);
+  const two = namedGarmentSearch(match[1]+" do "+match[3]);
+  return one && two && one!==two ? [one,two] : null;
+}
+
+export function matchesNamedRequest(query:string, title:string) {
+  const tokens=normalize(title).split(/[^a-z0-9]+/);
+  const required=normalize(query).split(/[^a-z0-9]+/).filter(s=>s&&!/^(?:camisas?|camisetas?|uniformes?|de|do|da|dos|das)$/.test(s));
+  return required.length>0 && required.every(word=>tokens.includes(word));
+}
+
+export function namedUniformChoice(text:string, menu?:CommerceConversationContext|null) {
+  const pointer = normalize(text).match(/\buniforme\s+([1-9]\d?)\b/);
+  if(!pointer || /\b(?:nao|menos|exceto|ou|sem|trocar|devolver)\b/.test(normalize(text)))return null;
+  const matches=menu?.pendingProducts?.filter(item=>normalize(item.name).match(/\buniforme\s+(\d+)\b/)?.[1]===pointer[1]);
+  return matches?.length===1?matches[0]:null;
+}
+
+// A literal garment request outranks an old menu and a generic browse plan.
+// Do not turn a refusal, an ambiguous gift, or a support request into a search.
+export function namedGarmentSearch(text: string) {
+  if (isProtectedCommerceTurn(text) || /\b(?:rasgou|devolv\w*|devolucao|defeito|vendedor\w*|atendente|humano|pix|pagar|pagamento|menina|menino|crianca|anos)\b/.test(normalize(text))) return null;
+  text=correctedGarment(text);
+  if(garmentConstraints(text).ambiguous)return null;
+  const value = normalize(text);
+  if (isProtectedCommerceTurn(text) || /\b(?:nao|sem|exceto|menos|esquece|desiste|trocar|cancel\w*|comprei|ou|mas|ja tenho|compar\w*)\b/.test(value)
+      || (value.match(/\b(?:camisas?|camisetas?|uniformes?)\b/g) || []).length !== 1) return null;
+  const match = text.match(/\b(camisas?|camisetas?|uniformes?)\s+(?:do|da|dos|das)\s+([\p{L}\d-]+(?: +[\p{L}\d-]+){0,8})/iu);
+  if (!match) return null;
+  const name = match[2].split(/\s+(?:voc[eê]s?|vc[s]?|tem|teria|tamanho|no|na|em|pra|para|dispon[ií]ve\w*|por favor|quanto|com|e|hoje|agora)\b/iu)[0];
+  if (!name || /\b(?:time|clube|loja|selecao|meu|minha|meus|minhas|presente|promocao|lista|foto|imagem|mesm[oa]|primeir[oa]|segund[oa]|terceir[oa]|outr[oa]|anuncio|equipe|que)\b/.test(normalize(name))
+      || /\d{6}/.test(name)) return null;
+  const query = catalogSearchPhrase(match[1]+" "+name.replace(/\s+at[eé]\s+.*$/i,""));
+  return acceptedCatalogInterpretation({kind:"product_search",confidence:1,query,evidence:match[0]},text);
+}
+
+// A pointer has to resolve to one item in the menu the person actually saw.
+// Ignore words about delivery format. Do not treat dates, denials or a new
+// product as a choice. Spoken ordinals and typed numbers are equivalent.
+export function photoMenuChoice(text: string, menu?: CommerceConversationContext | null) {
+  const items = menu?.pendingProducts;
+  if (declinesCatalogPhotos(text) || !items?.length || (!menu?.awaitingPhotoChoice && !requestsCatalogPhotos(text))) return null;
+  const uniform=namedUniformChoice(text,menu);
+  if(uniform && !isProtectedCommerceTurn(text))return uniform.id;
+  const corrected=normalize(text).match(/^a (primeira|segunda|terceira|quarta) nao,? a (primeira|segunda|terceira|quarta)[.!]?$/);
+  if(corrected && corrected[1]!==corrected[2])return photoMenuChoice(corrected[2],menu);
+  const value = normalize(text).replace(/[.,?!]/g," ").replace(/\s+/g," ").trim();
+  if (isProtectedCommerceTurn(text) || /\b(?:nao|sem|menos|ou|exceto|outra|amanha|feira|depois|horas?)\b/.test(value)) return null;
+  const pointer = value.replace(/\b(?:eu|quero|pode|poderia|manda|mandar|envia|enviar|mostra|mostrar|me|uma|um|foto[s]?|imagem|imagens|da|do|de|a|o|modelo|opcao|numero|por|favor|ver|dessa|desse)\b/g," ").replace(/\s+/g," ").trim();
+  const index = menuChoice(pointer);
+  if (/^(?:[1-4]|primeir[oa]|segund[oa]|terceir[oa]|quart[oa])$/.test(pointer) && typeof index==="number") return items[index]?.id || null;
+  if (!/^[a-z]{3,}(?: [a-z]{2,}){0,3}$/.test(pointer)) return null;
+  const candidates = items.filter(item => pointer.split(" ").every(token =>
+    normalize(item.name).split(/[^a-z0-9]+/).includes(token)));
+  return candidates.length === 1 ? candidates[0].id : null;
+}
+
+export function asksForModelSizes(text: string) {
+  const value = normalize(text).replace(/\b(?:sem|nao|nada de) (?:as? )?(?:fotos?|imagens?|imagem)\b/g," ").replace(/[,;?!.]/g," ").replace(/\s+/g," ").trim();
+  return !isProtectedCommerceTurn(text) && /(?:\b(?:qual|quais|que|os|em quais) (?:o |os )?(?:tamanhos?|numeracoes)\b|^(?:tamanhos|numeracoes)(?: (?:estao )?disponiveis)?$)/.test(value)
+    && !/\b(?:nao|sem|menos|exceto|primeir[oa]|segund[oa]|terceir[oa]|quart[oa]|opcao|preco|valor|link|camisas?|produto|modelo|marca|\d+)\b/.test(value);
+}
+
+export function confirmedModelSizes(product: LiveCatalogProduct) {
+  if (product.status !== "ACTIVE" || !product.onlineStoreUrl || !product.variantsComplete) return [];
+  const sizes = product.variants.flatMap(v => {
+    const option = v.options[0];
+    return v.availability === "in_stock" && v.options.length === 1 && option &&
+      /^(?:size|tamanho|numeracao)$/.test(normalize(option.name)) && /^[\p{L}\d/-]{1,10}$/u.test(option.value)
+      ? [option.value] : [];
+  });
+  return [...new Set(sizes)].slice(0,12);
 }
 
 export function catalogAlternativePhrase(query: string) {
@@ -450,6 +564,7 @@ export function usableCommerceContext(value: unknown, now = Date.now(), maxAgeMs
     ...(data.awaitingAlternative === true ? { awaitingAlternative: true } : {}),
     ...(data.awaitingWebsite === true ? { awaitingWebsite: true } : {}),
     ...(data.awaitingPurchaseLink === true ? { awaitingPurchaseLink: true } : {}),
+    ...(pendingProducts && data.awaitingPhotoChoice === true ? { awaitingPhotoChoice:true } : {}),
     ...(data.awaitingTeam === true ? { awaitingTeam: true } : {}),
     ...(data.alternativesOffered === true ? { alternativesOffered: true } : {}),
     ...(typeof data.searchQuery === "string" ? { searchQuery: data.searchQuery.slice(0, 180) } : {}),
@@ -543,6 +658,7 @@ export function menuChoice(text: string): number | "none" | "compare" | "ambiguo
   if (/\bqual dess[ae]s\b|\bqual (?:voce |vc )?(?:indica|sugere)\b/.test(text)) return "compare";
   if (/\bnenhum[ao] (?:dess|d)[ae]s\b/.test(text)) return "none";
   if (/\b(?:compar\w*|diferenca\w*|qual (?:del[ae]s|e melhor|(?:voce |vc )?(?:pegaria|indicaria|recomenda))|amb[ao]s|de cada)\b/.test(text)) return "compare";
+  if(/\buniforme\s+\d+\b/.test(text))return null;
   const positions = ["primeir", "segund", "terceir", "quart"];
   const chosen = new Set<number>();
   let mentioned = false;
@@ -565,6 +681,7 @@ export function declinesLink(text: string) {
 }
 
 export function requestsCatalogPhotos(text: string) {
+  if (declinesCatalogPhotos(text)) return false;
   const value = normalize(text);
   return value.split(/[,;.!?]|\bmas\b/).some(part => {
     const media = part.match(/\b(?:fotos?|imagens?|imagem)\b/);
@@ -623,6 +740,7 @@ export function resolveCatalogConversation(input: {
     const turn = catalogTurnFallback("product_selection", names
       ? "Encontrei estas opções na loja.\n\n" + names + "\n\nQual você prefere? Pode responder com o número."
       : "Não encontrei esse modelo na consulta de agora — ele pode estar com outro nome no site.\n\nQuer procurar outro modelo ou prefere ver as opções no site?");
+    turn.checkedAt = catalog.checkedAt;
     if (catalog.products.length > 0) turn.context = { connectionId: catalog.connectionId, productId: "", productName: "", selection: {}, updatedAt: catalog.checkedAt,
       pendingProducts: catalog.products.slice(0, 4).map((product) => ({ id: product.id, name: product.name.slice(0, 300) })), requestedText: inboundText.slice(0, 300), candidatesComplete: catalog.productsComplete && catalog.products.length <= 4 };
     else if (!catalog.products.length) turn.context = { connectionId: catalog.connectionId, productId: "", productName: "", selection: {}, updatedAt: catalog.checkedAt,

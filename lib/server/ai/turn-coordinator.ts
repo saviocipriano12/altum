@@ -23,6 +23,24 @@ export function resolveConversationDebounceMs(input?: {
   return Math.min(MAX_DEBOUNCE_MS, Math.max(0, Math.round(value)));
 }
 
+// Only the server-designated WhatsApp pilot uses this scheduling hint.
+// It never changes model permissions or the worker's latest-message checks.
+// Use Firestore creation time, not a timestamp supplied by a phone.
+export function pilotSettleDelay(input: {
+  nowMs: number; savedAtMs?: number; debounceMs: number; type: unknown; text?: unknown;
+}) {
+  const { debounceMs, savedAtMs, nowMs } = input;
+  if (!savedAtMs || !Number.isFinite(savedAtMs) || savedAtMs > nowMs + 50 || nowMs-savedAtMs > 30_000) return debounceMs;
+  const text = typeof input.text === "string" ? input.text.trim() : "";
+  const complete = input.type === "audio" || (input.type === "text" &&
+    (/[?？]$/.test(text) || /^(?:oi|ol[aá]|bom dia|boa tarde|boa noite|[1-4])[!. ]*$/i.test(text)));
+  if (!complete) return debounceMs;
+  const elapsed = Math.max(0, nowMs - savedAtMs);
+  // Leave a final coalescing margin even when admission (e.g. a voice
+  // upload) took longer than the whole observation window.
+  return Math.min(debounceMs, Math.max(600, 2_000 - elapsed));
+}
+
 export function remainingConversationSettleMs(input: {
   debounceMs: number;
   safetyMarginMs: number;

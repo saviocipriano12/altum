@@ -12,11 +12,11 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const reactDomTest = join('tests', 'inbox-channel-delivery-status.test.mts');
-const serverTests = files.filter((file) => file !== reactDomTest);
+const reactDomTests = new Set(['inbox-channel-delivery-status.test.mts', 'automation-stage-filters.test.mts'].map(name => join('tests', name)));
+const serverTests = files.filter((file) => !reactDomTests.has(file));
 const groups = [
   { conditions: ['--conditions=react-server'], tests: serverTests },
-  { conditions: [], tests: files.filter((file) => file === reactDomTest) },
+  { conditions: [], tests: files.filter((file) => reactDomTests.has(file)) },
 ];
 
 // The server tests load Next.js server-only modules. The delivery UI test

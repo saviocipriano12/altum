@@ -53,7 +53,9 @@ export function pendingCustomerBurst(turns: readonly BurstTurn[], sourceId: stri
   const selected = [{ ...turns[index], text: sourceText }];
   for (let i = index - 1; i >= 0 && selected.length < 8; i--) {
     const candidate = turns[i], at = time(candidate.createdAt), nextAt = time(selected[0].createdAt);
-    if (candidate.sender !== "client" || !candidate.text.trim() || !Number.isFinite(at) || nextAt - at < 0 || nextAt - at > 30_000
+    // A short correction or size may arrive after a pause. Never cross a reply.
+    const continuation = /^(?:(?:tamanho\s+)?(?:pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl|[2-4]gg)|(?:a\s+)?(?:primeira|segunda|terceira|quarta|[1-4])|(?:na verdade|corrigindo|quis dizer)\b.{1,90})[.!? ]*$/iu.test(selected[0].text.trim());
+    if (candidate.sender !== "client" || !candidate.text.trim() || !Number.isFinite(at) || nextAt - at < 0 || nextAt - at > (continuation || candidate.text.includes("[Áudio recebido; transcrição indisponível.") ? 90_000 : 30_000)
       || time(turns[index].createdAt) - at > 90_000) break;
     if (selected.reduce((sum, turn) => sum + turn.text.length, 0) + candidate.text.length > CURRENT_CUSTOMER_CONTENT_LIMIT - 100) break;
     selected.unshift(candidate);

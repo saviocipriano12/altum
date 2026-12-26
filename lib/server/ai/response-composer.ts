@@ -2,7 +2,7 @@ import { claimsBooking, enrollmentAfterLink, timetableVerdict } from "./service-
 import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
 import { CLOSING_TEAM_HANDOFF_OFFER, findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
-import { handoffAcknowledgement, selectedCatalogIntent } from "@/lib/shopify-conversation-catalog";
+import { matchesNamedRequest, namedGarmentSearch, handoffAcknowledgement, selectedCatalogIntent } from "@/lib/shopify-conversation-catalog";
 import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { verifiedBudgetRecallWithoutAmounts } from "./buyer-budget-recall";
 import { disclosesAccessCredential, mentionsPaymentSecrets, offersOrDisclosesAccessCredential, solicitsAccessCredential } from "./credential-guidance";
@@ -47,6 +47,16 @@ function channelLimit(channel: AiResponseChannel) {
   if (channel === "facebook") return 900;
   if (channel === "whatsapp") return 1100;
   return 1600;
+}
+
+// Only split the validated reply, never a raw model draft. Keep links,
+// corrections, lists and spoken answers together.
+function conversationalParts(text:string) {
+  if (text.length > 540 || /https?:|www\.|R\$|(?:^|\n)\s*(?:[-•]|\d+[.)])\s/i.test(text)) return null;
+  const parts = text.split(/\n\n|(?<=[.!]) +(?=[^.!?\n]{8,120}\?$)/u).map(s=>s.trim());
+  if (parts.length !== 2 || parts.some(part=>part.length<7) || !/[.!]$/.test(parts[0]) ||
+      parts[0].includes("?") || parts[0]===parts[1]) return null;
+  return parts;
 }
 
 function splitForChannel(text: string, limit: number) {
@@ -194,8 +204,11 @@ export function composeAiResponse(input: {
   knowledgeSources?: readonly { type: string; content: string; useInAi?: boolean }[];
   buyerEmailPreviouslyShared?: boolean;
   verifiedInventory?: boolean;
+  catalogProductNames?: string[];
+  catalogAliasVerified?: boolean;
   verifiedPayment?: boolean;
   verifiedDelivery?: boolean;
+  allowConversationParts?: boolean;
   audioDelivery?: boolean;
 }) {
   const inboundText = clean(input.inboundText, 1800);
@@ -574,7 +587,24 @@ export function composeAiResponse(input: {
     blockedReasons.push("empty_after_validation");
   }
 
-  const messages = input.audioDelivery ? [text.slice(0, 1500)] : splitForChannel(text, channelLimit(channel));
+  // Availability by itself is not evidence for the product the buyer named.
+  const requested=namedGarmentSearch(input.inboundText || "");
+  if(requested && !isHandoff && !input.verifiedExecution && !input.catalogAliasVerified && !blockedReasons.length){
+    const rows=String(input.draftText || "").split("\n").filter(line=>/^\s*\d+[.)]\s+/.test(line));
+    const names=input.catalogProductNames?.filter(Boolean) || [];
+    const presenting=rows.length>0 || /\b(?:temos|tenho estes|encontrei estes|disponiveis|em estoque)\b/i.test(text.normalize("NFD").replace(/\p{M}/gu,""));
+    if(names.some(name=>!matchesNamedRequest(requested,name)) ||
+       rows.some(row=>!matchesNamedRequest(requested,row)) ||
+       (presenting && !names.length && !matchesNamedRequest(requested,text))){
+      blockedReasons.push("catalog_subject_mismatch");
+      text="Não consegui confirmar esse modelo na loja. Posso pedir à equipe para verificar?";
+    }
+  }
+
+  const parts = input.allowConversationParts && channel === "whatsapp" && !input.audioDelivery &&
+    !blockedReasons.length && input.decision === "respond" && !input.customerUpdate && !input.handoffResult
+    ? conversationalParts(text) : null;
+  const messages = input.audioDelivery ? [text.slice(0, 1500)] : parts || splitForChannel(text, channelLimit(channel));
   const finalText = messages.join("\n");
   if (messages.length > 1) transformations.push("channel_message_split");
   const status = blockedReasons.length ? (original ? "repaired" : "fallback") : transformations.length ? "repaired" : "accepted";

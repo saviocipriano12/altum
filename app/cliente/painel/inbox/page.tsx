@@ -101,6 +101,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
+import { IdentityReview } from "./IdentityReview";
 import { authedFetch } from "@/app/lib/authed-fetch";
 import { auth, storage } from "@/firebaseConfig";
 import { useClienteTenant } from "@/app/cliente/ClientePanelGuard";
@@ -6376,6 +6377,9 @@ export default function ClienteInboxPage() {
                 </div>
               </div>
               <div className={styles.railOptions}>
+                {tenant && hasCapability("view_team_records") && hasCapability("respond_inbox") && hasCapability("edit_leads") && (
+                  <IdentityReview key={tenant.tenantId+":"+tenant.userId} tenantId={tenant.tenantId} />
+                )}
                 <div className="lg:hidden"><ClienteHelp compact /></div>
                 {canConnectChannel && <button type="button" className={styles.iconButton} aria-label="Conectar canais" title="Conectar canais" onClick={() => openConnectDialog()}><Plus className="h-4 w-4" /></button>}
                 <button

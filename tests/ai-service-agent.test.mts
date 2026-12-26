@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { servicePilotFor,serviceRequest } from "../lib/ai-service-pilot.ts";
+import { serviceEngineFor, respectsServicePilot, servicePilotFor,serviceRequest } from "../lib/ai-service-pilot.ts";
 import { resolveServiceTurn } from "../lib/server/ai/service-agent.ts";
 import type {ConversationAgentResult as Plan} from "../lib/server/ai/router.ts";
 import {catalogTurnFallback} from "../lib/shopify-conversation-catalog.ts";
@@ -17,6 +17,19 @@ test("pilot requires a server opt-in and a single exact matching chat",()=>{
   assert.equal(serviceRequest("full",[]).store,false);
 });
 
+test("a pinned pilot cannot silently switch responders; the engine release never grants send rights",()=>{
+  const release=JSON.stringify({version:"service_v2",tenantId:"account",profile:"full"});
+  const multi={...scope,rollout:{...scope.rollout,agentVersion:"service_v2",exclusiveTest:{tenantId:"account",chatIds:["chat","other"]}}};
+  assert.equal(serviceEngineFor(scope,grant,release),"mini");
+  assert.equal(respectsServicePilot(multi,grant),false);
+  assert.equal(respectsServicePilot({...multi,rollout:{...multi.rollout,exclusiveTest:undefined}},grant),false);
+  assert.equal(serviceEngineFor(multi,grant,release),undefined);
+  assert.equal(serviceEngineFor(multi,undefined,release),"full");
+  assert.equal(serviceEngineFor({...multi,chatId:"outside"},undefined,release),undefined);
+  assert.equal(serviceEngineFor({...multi,rollout:{...multi.rollout,rolloutPercent:0}},undefined,release),undefined);
+  assert.equal(serviceEngineFor(scope,undefined,release),undefined);
+  assert.equal(serviceEngineFor(multi,undefined,release.replace("account","other")),undefined);
+});
 const request:Plan={provider:"openai",model:"test",decision:"respond",reason:"test",responseText:"Qual o tamanho?",confidence:1,
   answerMode:"verified_only",messageIntent:"catalog_request",fallbackUsed:false,inputTokens:10,
   catalogSearch:{kind:"product_search",query:"Aurora",evidence:"Aurora",confidence:1}};
@@ -98,4 +111,44 @@ test("as dúvidas sobre políticas publicadas dispensam consulta ao estoque", as
     assert.equal(result.catalog,null);
     assert.ok(result.plan.responseText?.includes(expected));
   }
+});
+
+test("a request for a named product cannot be fulfilled with an unfiltered sample", async()=>{
+  for (const item of ["Tênis Aurora Flex", "Perfume Violeta", "Cafeteira Solar", "Camisa Horizonte Azul"]) {
+    const text="Vocês têm "+item+"?";
+    const browse={...request,catalogSearch:undefined,catalogBrowse:{evidence:text,confidence:1}};
+    const corrected={...request,catalogSearch:{kind:"product_search",query:item,evidence:item,confidence:1}};
+    let reads=0, repairs=0;
+    const result=await resolveServiceTurn({...base,text,history:text,initial:browse,
+      read:async task=>{
+        reads++;
+        assert.equal(task.catalogBrowse,undefined);
+        assert.deepEqual(task.interpretation,corrected.catalogSearch);
+        return catalogTurnFallback("product_selection","Qual versão?");
+      },
+      revise:async ({toolFeedback})=>{repairs++;assert.equal(toolFeedback?.reason,"invalid_evidence");return corrected;}});
+    assert.equal(result.catalog?.status,"product_selection");
+    assert.equal(reads,1);
+    assert.equal(repairs,1);
+  }
+});
+
+test("a failed exact lookup cannot degrade to browsing or an old selection",async()=>{
+  const text="Me mostra opções do Aurora";
+  for(const repair of [{catalogBrowse:{evidence:text,confidence:1}},
+    {catalogContinuation:{action:"continue_selection",evidence:text,confidence:1}}]) {
+    let reads=0;
+    const result=await resolveServiceTurn({...base,text,selected:true,
+      read:async()=>{reads++;return {...catalogTurnFallback("not_found",""),needsInterpretation:true};},
+      revise:async()=>({...request,catalogSearch:undefined,...repair})});
+    assert.equal(reads,1);
+    assert.equal(result.catalog?.status,"catalog_plan_unverified");
+  }
+});
+
+test("general shopping help still permits a bounded discovery read",async()=>{
+  const text="Me ajude a escolher um presente para meu pai, até 180 reais. Ele usa G.";
+  const result=await resolveServiceTurn({...base,text,initial:{...request,catalogSearch:undefined,catalogBrowse:{evidence:text,confidence:1}},
+    read:async task=>{assert.ok(task.catalogBrowse);return catalogTurnFallback("guided_options","Opções");}});
+  assert.equal(result.catalog?.status,"guided_options");
 });
