@@ -21,8 +21,19 @@ test("sincronizacao historica do Messenger usa o mesmo contrato canonico", async
 
 test("WhatsApp consulta o contato canonico antes de criar outro lead", async () => {
   const webhook = await source("app/api/webhooks/whatsapp/route.ts");
-  assert.match(webhook, /findContactProfile\(\{ tenantId, phone, phoneIncludesCountryCode \}\)/);
-  assert.match(webhook, /await resolveLeadOwner\(from, tenantId(?:, true)?\);\s*let resolvedLeadId = ownerFromLead\.leadId;[\s\S]+?&& !resolvedLeadId\)\s*\{[\s\S]+?await recordInboundLead/);
+  const owner = webhook.slice(webhook.indexOf("async function resolveLeadOwner("), webhook.indexOf("async function claimWebhookEvent("));
+  assert.match(owner, /findContactProfile\(\{\s*tenantId,\s*phone,\s*phoneIncludesCountryCode\s*\}\)/);
+  assert.match(owner, /scopedSnap\.size > 1[\s\S]+?throw new IntakeIdentityConflict/);
+  const paths = webhook.split("await resolveLeadOwner(from, tenantId");
+  assert.equal(paths.length,3);
+  for (const [index, path] of paths.slice(1).entries()) {
+    const creation = path.indexOf("await recordInboundLead(");
+    assert.ok(creation>0);
+    const before = path.slice(0,creation);
+    assert.ok(before.includes("await verifyInboundPhone(tenantId, from, "+(index===0?"false":"true")+", ownerFromLead.leadId);"));
+    assert.match(before,/verifyInboundPhone\([^;]+;\s*let resolvedLeadId = ownerFromLead\.leadId;/);
+    assert.match(before,/if \([^)]*!resolvedLeadId[^)]*!unlinked|if \([^)]*!unlinked[^)]*!resolvedLeadId/);
+  }
   assert.match(webhook, /updateExistingInboundOpportunity\(opportunityScope, resolvedLeadId, \{ contactId,/);
 });
 
