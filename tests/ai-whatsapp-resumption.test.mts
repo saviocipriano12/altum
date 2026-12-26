@@ -117,3 +117,34 @@ test("a customer may choose a model, then refer back to its number with a size",
   for(const text of ["Quero comprar outra","Ainda não quero comprar","Quero comprar mas não no G","Quero comprar duas","Não mande o link"])
     assert.equal(requestsSelectedPurchaseLink(text,pending),false,text);
 });
+
+import {availableDisplayedModels,catalogFollowup,declinesOnlyLink} from "../lib/shopify-conversation-catalog.ts";
+
+test("declining the link clears the offer and preserves the selection",()=>{
+  const selected={connectionId:"demo",productId:"gid://shopify/Product/1",productName:"Solar",updatedAt:new Date().toISOString(),
+    selection:{Tamanho:"M"},awaitingPurchaseLink:true};
+  for(const text of ["não quero o link","sem link por favor","link não","Não manda o link, obrigado."]){
+    const result=catalogFollowup(text,selected).turn!;
+    assert.equal(result.status,"website_declined");
+    assert.equal(result.context?.awaitingPurchaseLink,false);
+    assert.deepEqual(result.context?.selection,selected.selection);
+    assert.ok(!result.verifiedUrls?.length);
+    assert.equal(requestsSelectedPurchaseLink("sim",result.context),false);
+    const restored=usableCommerceContext(result.context);
+    assert.equal(requestsSelectedPurchaseLink("Quero comprar",restored),false);
+    assert.equal(requestsSelectedPurchaseLink("pode mandar o link",restored),true);
+  }
+  for(const text of ["não quero o link, me manda fotos","manda o link","sem link, qual o preço?"])assert.equal(declinesOnlyLink(text),false);
+});
+
+test("alternatives keep the requested size and menu order, even when the provider changes order",()=>{
+  const shown=["A","B","C","D"].map((name,i)=>({id:"gid://shopify/Product/"+i,name}));
+  const products=shown.map((item,i)=>({...item,status:"ACTIVE",onlineStoreUrl:"https://example.com",variantsComplete:true,
+    variants:[{availability:"in_stock",options:[{name:"Tamanho",value:i===2?"P":"M"}]}]})).reverse();
+  const pick=(rows:typeof products)=>availableDisplayedModels(shown,rows as any,shown[0].id,"M");
+  assert.deepEqual(pick(products),[{position:2,name:"B"},{position:4,name:"D"}]);
+  assert.deepEqual(pick(products.map(p=>({...p,variantsComplete:false}))),[]);
+  assert.deepEqual(pick(products.map(p=>({...p,name:"renamed"}))),[]);
+  assert.deepEqual(pick(products.map(p=>({...p,onlineStoreUrl:""}))),[]);
+  assert.deepEqual(pick(products.map(p=>({...p,variants:[]}))),[]);
+});

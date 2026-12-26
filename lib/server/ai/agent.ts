@@ -53,7 +53,7 @@ import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/li
 import { serviceEngineFor, respectsServicePilot } from "@/lib/ai-service-pilot";
 import { resolveServiceTurn, serviceOpening, explicitPriceSearch } from "./service-agent";
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
-import { displayedChoice, asksToSeeModels, alternativeGarmentTitle, modelListSubject, matchesNamedRequest, pairedGarmentSearch, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, namedGarmentSearch, asksForModelSizes, alternateSizeInquiry, catalogSearchProposal, catalogTurnFallback, usableCommerceContext, selectedCatalogIntent, requestsSelectedPurchaseLink, requestsCatalogPhotos, productDimensionQuestion, collarInquiry, selectionRecap } from "@/lib/shopify-conversation-catalog";
+import { declinesOnlyLink, displayedChoice, asksToSeeModels, alternativeGarmentTitle, modelListSubject, matchesNamedRequest, pairedGarmentSearch, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, namedGarmentSearch, asksForModelSizes, alternateSizeInquiry, catalogSearchProposal, catalogTurnFallback, usableCommerceContext, selectedCatalogIntent, requestsSelectedPurchaseLink, requestsCatalogPhotos, productDimensionQuestion, collarInquiry, selectionRecap } from "@/lib/shopify-conversation-catalog";
 import { waitingForExample, exerciseTask, quotedNarrative, simplePixQuestion, verifiedTrialQuestion } from "./voice-context";
 import { budgetScenario, namedMenuPrice, acceptsRecommendation, priceReference, giftDiscoveryQuestion, hasDiscoveryRequest, hasShoppingConstraints, isCoolingComparison, isMenuReference } from "@/lib/catalog-discovery";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
@@ -5698,7 +5698,7 @@ export async function handleIncomingMessage(
   const listSubject = !repeatList && serviceProfile && !turnPolicy.resetCommercialTopic && lastBuyerAt && inboundReceivedAt &&
     modelListSubject(inboundText,lastBuyer?.text || "",inboundReceivedAt.getTime()-lastBuyerAt.getTime());
   const namedItemRead = serviceProfile && (namedGarmentSearch(inboundText) || pairedGarmentSearch(inboundText));
-  const menuRead = serviceProfile && modelCommerceContext && (displayedChoice(inboundText,rememberedCatalog) ||
+  const menuRead = serviceProfile && modelCommerceContext && (declinesOnlyLink(inboundText) || displayedChoice(inboundText,rememberedCatalog) ||
     (modelCommerceContext.choices?.length && (repeatList || asksForModelSizes(inboundText) ||
       namedUniformChoice(inboundText, rememberedCatalog) || photoMenuChoice(inboundText, rememberedCatalog))));
   const directStoreRead = !exercise && modelLedConversation && (aiConfig.rollout.exclusiveTest || serviceProfile) && rolloutDecision.shouldRespond &&

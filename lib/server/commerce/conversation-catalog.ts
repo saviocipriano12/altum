@@ -11,7 +11,7 @@ import { acceptsRecommendation, buyerCeiling, guidedOptions, hasShoppingConstrai
 import { budgetScenario, isCoolingComparison, namedMenuPrice, priceReference } from "@/lib/catalog-discovery";
 import { alternateSizeInquiry, checkAlternateSize, menuChoice } from "@/lib/shopify-conversation-catalog";
 import { shopifyConnectionLease, assertShopifyConnectionLease } from "./shopify-connection-authority";
-import { displayedChoice, asksToSeeModels, alternativeGarmentTitle, pairedGarmentSearch, garmentConstraints, matchesNamedRequest, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, asksForModelSizes, confirmedModelSizes, namedGarmentSearch, declinesLink, requestsCatalogPhotos } from "@/lib/shopify-conversation-catalog";
+import { availableDisplayedModels, declinesOnlyLink, displayedChoice, asksToSeeModels, alternativeGarmentTitle, pairedGarmentSearch, garmentConstraints, matchesNamedRequest, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, asksForModelSizes, confirmedModelSizes, namedGarmentSearch, declinesLink, requestsCatalogPhotos } from "@/lib/shopify-conversation-catalog";
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalogConversation,
   collarInquiry, readCollar, productDimensionQuestion, readProductDimension,
@@ -133,13 +133,15 @@ export async function lookupConversationCatalog(input: {
   if (social) return { ...catalogTurnFallback("social", social), decision: "respond", context: compatiblePrevious || {
     connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
   } };
+  if (compatiblePrevious && declinesOnlyLink(input.inboundText)) return catalogFollowup(input.inboundText,compatiblePrevious).turn || null;
   const requestText = catalogRequestText(input.inboundText, compatiblePrevious);
   const discovery = catalogDiscoveryTurn(input.inboundText, compatiblePrevious, connection.id);
   if (discovery && !browse && !guided && !recommended && !wantsStoreWebsite(input.inboundText)) return present(discovery);
   purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, compatiblePrevious)
     || Boolean(continueSelection && continuation === "purchase_link");
-  if (declinesLink(input.inboundText) || selecting || comparing) purchaseLinkRequested = false;
-  if (recommended) purchaseLinkRequested = !declinesLink(input.inboundText) &&
+  const noLink = declinesLink(input.inboundText) || Boolean(compatiblePrevious?.declinedPurchaseLink && !requestsSelectedPurchaseLink(input.inboundText,compatiblePrevious));
+  if (noLink || selecting || comparing) purchaseLinkRequested = false;
+  if (recommended) purchaseLinkRequested = !noLink &&
     /\b(?:manda|envia|passa)(?:r)? (?:me )?(?:o )?link\b/i.test(input.inboundText);
   const websiteRequested = !declinesLink(input.inboundText) && wantsStoreWebsite(input.inboundText)
     || Boolean(!purchaseLinkRequested && compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
@@ -288,7 +290,7 @@ export async function lookupConversationCatalog(input: {
         catalog = { ...catalog, products: catalog.products.filter(p => p.id === minimum), productsComplete: true };
         if (catalog.products.length !== 1) return unavailable();
         followup = { productId: minimum };
-        purchaseLinkRequested = /\blink\b/i.test(input.inboundText) && !declinesLink(input.inboundText);
+        purchaseLinkRequested = /\blink\b/i.test(input.inboundText) && !noLink;
       } else if (options) return present(options);
       else if (comparing) return unavailable();
     }
@@ -374,7 +376,7 @@ export async function lookupConversationCatalog(input: {
     const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : requestText;
     const brief = followup.productId ? compatiblePrevious?.brief : null;
     const size = explicitPick?.size || (selectionIntent?.kind === "size" ? selectionIntent.value : literalSearch ? undefined : input.requestedSize || brief?.size);
-    if (correctingLink && compatiblePrevious && catalog.products.length === 1) {
+    if (!noLink && correctingLink && compatiblePrevious && catalog.products.length === 1) {
       const prior = resolveCatalogConversation({ catalog, inboundText: "", previous: compatiblePrevious, purchaseLinkRequested: true });
       const url = prior.verifiedUrls?.[0];
       if (url && lastReply.text.split(/\s+/).includes(url)) purchaseLinkRequested = true;
@@ -418,9 +420,55 @@ export async function lookupConversationCatalog(input: {
         }
       }
     }
+    if (noLink && turn.context) {
+      turn.context.declinedPurchaseLink=true;
+      turn.context.awaitingPurchaseLink=false;
+      if(turn.reason==="shopify_live_in_stock") turn.responseText=turn.responseText.replace(/\s*Quer o link para comprar\?$/,"");
+    }
     const displayed = compatiblePrevious?.pendingProducts || compatiblePrevious?.shownOptions;
     if (turn.context?.productId && followup.productId===turn.context.productId && !turn.context.pendingProducts &&
-        displayed?.some(p=>p.id===turn.context?.productId)) turn.context.shownOptions=displayed;
+        displayed?.some(p=>p.id===turn.context?.productId)) {
+      turn.context.shownOptions=displayed;
+      if (compatiblePrevious?.searchQuery) turn.context.searchQuery=compatiblePrevious.searchQuery;
+    }
+    // Keep the buyer's size fixed. Only compare items already shown to this
+    // customer, using the same connection and a fresh inventory read.
+    const wantedSize=explicitPick?.size || (selectionIntent?.kind==="size" ? selectionIntent.value : null);
+    if (turn.status==="out_of_stock" && turn.context?.productId && !brief && !purchaseLinkRequested &&
+        !photoRequested && wantedSize && displayed?.length && compatiblePrevious?.searchQuery) {
+      const currentId=turn.context.productId;
+      try {
+        const refreshed=await lookup({query:compatiblePrevious.searchQuery});
+        const age=Date.now()-Date.parse(refreshed.checkedAt);
+        if (refreshed.source==="shopify_live" && refreshed.connectionId===connection.id && age>=0 && age<=30_000) {
+          const alternatives=availableDisplayedModels(displayed,refreshed.products,currentId,wantedSize);
+          if (alternatives.length) {
+            const rows=alternatives.map(item=>item.position+") "+productDisplayName(item.name));
+            turn.responseText=productDisplayName(turn.context.productName)+" está sem estoque no "+wantedSize+
+              ". Encontrei esse tamanho em outras opções da lista.\n\n"+rows.join("\n")+"\n\nQuer ver a foto de alguma delas?";
+            turn.context.awaitingPhotoChoice=!mediaDeclined;
+            if(mediaDeclined)turn.responseText=turn.responseText.replace("Quer ver a foto de alguma delas?","Alguma dessas opções te interessa?");
+            turn.context.pendingProducts=displayed;
+            turn.context.requestedText="tamanho "+wantedSize;
+            turn.context.awaitingPurchaseLink=false;
+            turn.context.awaitingAlternative=false;
+            turn.context.selection={};
+            turn.context.productId="";
+            turn.context.productName="";
+            turn.context.candidatesComplete=false;
+            turn.context.updatedAt=refreshed.checkedAt;
+            turn.context.searchQuery=compatiblePrevious.searchQuery;
+            turn.checkedAt=refreshed.checkedAt;
+            turn.status="product_selection";
+            turn.reason="shopify_live_product_selection";
+            turn.variantId=null;
+            turn.verifiedPrice=false;
+            turn.verifiedUrls=[];
+            return present(turn);
+          }
+        }
+      } catch { /* Preserve the verified result when alternatives cannot be checked. */ }
+    }
     const sizedProduct = sizeOverview && turn.context?.productId && !turn.context.pendingProducts &&
       catalog.products.find(item=>item.id===turn.context?.productId);
     const stockSizes = sizedProduct ? confirmedModelSizes(sizedProduct) : [];

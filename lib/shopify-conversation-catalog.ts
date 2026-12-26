@@ -14,6 +14,7 @@ export type CommerceConversationContext = {
   awaitingAlternative?: boolean;
   awaitingWebsite?: boolean;
   awaitingPurchaseLink?: boolean;
+  declinedPurchaseLink?: boolean;
   awaitingTeam?: boolean;
   awaitingPhotoChoice?: boolean;
   alternativesOffered?: boolean;
@@ -150,9 +151,10 @@ export function restoreCatalogDiscoveryContext(previous: CommerceConversationCon
 
 export function requestsSelectedPurchaseLink(text: string, previous: CommerceConversationContext | null) {
   if (declinesLink(text)) return false;
+  if (previous?.declinedPurchaseLink && !/\blink\b/i.test(text)) return false;
   if (previous?.productId && !previous.pendingProducts) {
     const value = normalize(text).replace(/[,;.!?]+/g," ").replace(/\s+/g," ").trim();
-    if (previous.awaitingPurchaseLink && /^(?:sim )?(?:eu )?(?:quero comprar|vou comprar|quero fechar|pode mandar o link|me manda o link|manda o link)(?: agora)?(?: por favor)?$/.test(value)) return true;
+    if ((previous.awaitingPurchaseLink || previous.declinedPurchaseLink && /\blink\b/i.test(text)) && /^(?:sim )?(?:eu )?(?:quero comprar|vou comprar|quero fechar|pode mandar o link|me manda o link|manda o link)(?: agora)?(?: por favor)?$/.test(value)) return true;
     const chosen = /^(?:(?:nao (?:manda|mande|quero)|sem) fotos? )?(?:me )?(?:manda|mande|envia|envie|passa|da|quero ver|quero) (?:so )?(?:o )?link (?:d[ao] que (?:eu )?escolhi|d[ao] (?:modelo|produto|curso|opcao) (?:de novo|novamente)|novamente|de novo)(?: por favor)?$/.test(value);
     if (chosen || /^(?:me )?(?:passa|manda|envia|mande|envie) (?:o )?link (?:do (?:curso|produto|modelo)|da (?:opcao|camisa)) (?:pra|para) (?:eu )?(?:guardar|salvar)(?: por favor)?$/.test(value)) return true;
     const explicit = value.match(/^(?:agora )?(?:quero|manda|envia) (?:so )?(?:o )?link d[ao] (.{2,65}?) no tamanho (pequeno|medio|grande|pp|p|m|g|gg)(?: sem fotos?)?(?: por favor)?$/);
@@ -591,7 +593,7 @@ export function usableCommerceContext(value: unknown, now = Date.now(), maxAgeMs
     ...(data.discovery === true ? { discovery: true } : {}),
     ...(data.awaitingAlternative === true ? { awaitingAlternative: true } : {}),
     ...(data.awaitingWebsite === true ? { awaitingWebsite: true } : {}),
-    ...(data.awaitingPurchaseLink === true ? { awaitingPurchaseLink: true } : {}),
+    ...(data.declinedPurchaseLink === true ? {declinedPurchaseLink:true} : data.awaitingPurchaseLink === true ? { awaitingPurchaseLink: true } : {}),
     ...(pendingProducts && data.awaitingPhotoChoice === true ? { awaitingPhotoChoice:true } : {}),
     ...(data.awaitingTeam === true ? { awaitingTeam: true } : {}),
     ...(data.alternativesOffered === true ? { alternativesOffered: true } : {}),
@@ -626,6 +628,8 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
     turn: catalogRecoveryTurn({ ...catalogTurnFallback("alternatives_declined", ""), context }, "alternatives_declined", context.requestedText || ""),
   };
   if (wantsStoreWebsite(text)) return {};
+  if (declinesOnlyLink(text)) return {turn:{...catalogTurnFallback("website_declined","Tudo bem, não vou enviar o link."),
+    decision:"respond",nextAction:"aguardar_cliente",context:{...context,awaitingWebsite:false,awaitingPurchaseLink:false,declinedPurchaseLink:true}}};
   if ((context.awaitingWebsite || context.awaitingPurchaseLink) && /^(nao|nao obrigado|nao obrigada)[!.\s]*$/.test(value)) return {
     turn: { ...catalogTurnFallback("website_declined", "Sem problema! Se precisar, continuamos por aqui."), decision: "respond", nextAction: "aguardar_cliente", context: { ...context, awaitingWebsite: false, awaitingPurchaseLink: false } },
   };
@@ -715,6 +719,20 @@ export function menuChoice(text: string): number | "none" | "compare" | "ambiguo
   }
   if (chosen.size === 1) return [...chosen][0];
   return chosen.size > 1 ? "compare" : mentioned ? "ambiguous" : null;
+}
+
+export function declinesOnlyLink(text:string) {
+  return /^(?:nao (?:quero|preciso d[eo]|manda|mande|me envie|precisa mandar) (?:o )?link|sem (?:o )?link|dispenso o link|link nao)(?: por (?:favor|enquanto)| obrigad[oa])?$/.test(
+    normalize(text).replace(/[,.!]+/g," ").replace(/\s+/g," ").trim());
+}
+
+export function availableDisplayedModels(shown:readonly {id:string;name:string}[], products:readonly LiveCatalogProduct[], currentId:string, size:string) {
+  if (!shown.some(p=>p.id===currentId)) return [];
+  return shown.flatMap((item,i)=>{
+    const current=products.find(p=>p.id===item.id && p.id!==currentId && p.name===item.name);
+    if (!current || !confirmedModelSizes(current).some(s=>normalize(s)===normalize(size)))return [];
+    return [{position:i+1,name:current.name}];
+  });
 }
 
 export function declinesLink(text: string) {
