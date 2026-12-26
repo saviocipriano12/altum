@@ -73,7 +73,7 @@ export function wantsStoreWebsite(text: string) {
 }
 
 export function productDisplayName(name: string) {
-  const clean = name.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+  const clean = name.replace(/(\d{2})\\(?=\d{2}\b)/g,"$1/").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
   const longSleeve = /\bmanga longa\b/i.test(clean);
   const label = clean.replace(/^camis(?:a|eta)\s+/i, "").replace(/\bmanga longa\b/gi, "").replace(/\s+/g, " ").trim();
   return `${label}${longSleeve ? " · Manga longa" : ""}`.slice(0, 200);
@@ -116,13 +116,13 @@ export function catalogDiscoveryTurn(text: string, previous: CommerceConversatio
 /** Carry the customer's own preferences through discovery/model selection. */
 export function catalogRequestText(text: string, previous: CommerceConversationContext | null) {
   if (!previous?.awaitingTeam) return text;
-  const sizePattern = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i;
+  const sizePattern = /(?<![\p{L}\p{M}\d])(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?![\p{L}\p{M}\d])/iu;
   const hasSize = sizePattern.test(text);
   if (/\b(camisas?|camisetas?|uniformes?)\b/.test(normalize(text))) {
     const size = !hasSize && previous.requestedText?.match(sizePattern)?.[0];
     return size ? `${text} tamanho ${size}` : text;
   }
-  const old = hasSize ? (previous.requestedText || "camisa").replace(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/gi, "") : previous.requestedText || "camisa";
+  const old = hasSize ? (previous.requestedText || "camisa").replace(/(?<![\p{L}\p{M}\d])(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?![\p{L}\p{M}\d])/giu, "") : previous.requestedText || "camisa";
   return `${old} ${text}`.trim();
 }
 
@@ -152,6 +152,7 @@ export function requestsSelectedPurchaseLink(text: string, previous: CommerceCon
   if (declinesLink(text)) return false;
   if (previous?.productId && !previous.pendingProducts) {
     const value = normalize(text).replace(/[,;.!?]+/g," ").replace(/\s+/g," ").trim();
+    if (previous.awaitingPurchaseLink && /^(?:sim )?(?:eu )?(?:quero comprar|vou comprar|quero fechar|pode mandar o link|me manda o link|manda o link)(?: agora)?(?: por favor)?$/.test(value)) return true;
     const chosen = /^(?:(?:nao (?:manda|mande|quero)|sem) fotos? )?(?:me )?(?:manda|mande|envia|envie|passa|da|quero ver|quero) (?:so )?(?:o )?link (?:d[ao] que (?:eu )?escolhi|d[ao] (?:modelo|produto|curso|opcao) (?:de novo|novamente)|novamente|de novo)(?: por favor)?$/.test(value);
     if (chosen || /^(?:me )?(?:passa|manda|envia|mande|envie) (?:o )?link (?:do (?:curso|produto|modelo)|da (?:opcao|camisa)) (?:pra|para) (?:eu )?(?:guardar|salvar)(?: por favor)?$/.test(value)) return true;
     const explicit = value.match(/^(?:agora )?(?:quero|manda|envia) (?:so )?(?:o )?link d[ao] (.{2,65}?) no tamanho (pequeno|medio|grande|pp|p|m|g|gg)(?: sem fotos?)?(?: por favor)?$/);
@@ -265,6 +266,32 @@ export function pairedGarmentSearch(text:string) {
   const one = namedGarmentSearch(match[1]+" do "+match[2]);
   const two = namedGarmentSearch(match[1]+" do "+match[3]);
   return one && two && one!==two ? [one,two] : null;
+}
+
+// A nickname is a search hint only. Never turn it into inventory or an order.
+export function alternativeGarmentTitle(query:string) {
+  const match = normalize(query).match(/^(camisa|camiseta|uniforme) (galo|atletico-mg|atletico mg|fla|mengao|timao|verdao)( (?:titular|reserva|torcedor|jogador|masculina|feminina|infantil|\d{2,4}[-/]\d{2,4}))*$/);
+  if (!match) return null;
+  const titles:Record<string,string>={galo:"Atlético Mineiro","atletico-mg":"Atlético Mineiro","atletico mg":"Atlético Mineiro",
+    fla:"Flamengo",mengao:"Flamengo",timao:"Corinthians",verdao:"Palmeiras"};
+  return normalize(query).replace(match[2], titles[match[2]]);
+}
+
+export function asksToSeeModels(text:string) {
+  return /^(?:(?:e |entao )?(?:(?:quais|que) (?:os |as |sao os |sao as )?|(?:me )?(?:mostra|mostre|manda|envia|quero ver|pode (?:me )?mostrar) (?:os |as )?)(?:modelos|opcoes|versoes|alternativas)(?: (?:que )?(?:voce|voces|vc|vcs|a loja))?(?: (?:tem|temos|possui|vende|vendem|ha|estao))?(?: (?:disponiveis|disponivel|em estoque|na loja|ai))?)(?: por favor)?[?!. ]*$/.test(normalize(text).replace(/,/g,""));
+}
+
+// Recover only a title, never a link, a send instruction or a previous quantity.
+// Only an immediately preceding request from this customer may supply it.
+export function modelListSubject(text:string, lastRequest:string, elapsedMs:number) {
+  if (!asksToSeeModels(text) || !(elapsedMs>=0 && elapsedMs<=15*60_000) || !lastRequest ||
+      isProtectedCommerceTurn(lastRequest) || /\b(?:nao|sem|exceto|menos|trocar|comprei|ou|mas|presente|link|fotos?|pix|pagar|ate|reais|tamanho|pp|p|m|g|gg|xg|xgg|xl)\b|R\$/i.test(normalize(lastRequest))) return null;
+  const garment = namedGarmentSearch(lastRequest);
+  if (garment) return garment.replace(/^(\S+) /,"$1 do ");
+  const match=lastRequest.trim().match(/^(?:(?:boa noite|bom dia|boa tarde|oi|olá)[, !]+)?(?:(?:você(?:s)?|vcs?|a loja) )?(?:tem|têm|vende|vendem|procuro|quero ver|estou procurando) ((?:[\p{L}\d-]+ ){0,4}[\p{L}\d-]+)[?.! ]*$/iu);
+  if (!match || /\b(?:camisas?|camisetas?|uniformes?|algo|coisa|opcoes|modelos|novidade|promocao|disponivel|algum|alguma|isso|aquela|esse|essa|ajuda|como|qual|quais)\b/.test(normalize(match[1])))return null;
+  const phrase=catalogSearchPhrase(match[1]);
+  return phrase.length>=3 && !/\d{5}/.test(phrase) ? phrase : null;
 }
 
 export function matchesNamedRequest(query:string, title:string) {
@@ -559,7 +586,8 @@ export function usableCommerceContext(value: unknown, now = Date.now(), maxAgeMs
       ? { recommendedProductId: data.recommendedProductId } : {}),
     ...(validBrief(data.brief) && pendingProducts?.some(item => item.id === data.lowestPriceId)
       ? { lowestPriceId: data.lowestPriceId } : {}),
-    ...(validBrief(data.brief) ? { brief: data.brief, ...(shownOptions ? { shownOptions } : {}) } : {}),
+    ...(validBrief(data.brief) ? { brief: data.brief } : {}),
+    ...(shownOptions && (validBrief(data.brief) || shownOptions.some(p=>p.id===data.productId)) ? { shownOptions } : {}),
     ...(data.discovery === true ? { discovery: true } : {}),
     ...(data.awaitingAlternative === true ? { awaitingAlternative: true } : {}),
     ...(data.awaitingWebsite === true ? { awaitingWebsite: true } : {}),
@@ -653,6 +681,19 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
 
 // Bind only the option the customer actually picked. Dates, quantities and
 // comparisons also contain numbers, but must never change the selected item.
+// Resolve only an explicit choice from the actual menu. A date, a quantity,
+// two choices, a refusal or a new subject must not silently select a variant.
+export function displayedChoice(text:string, context?:CommerceConversationContext|null) {
+  const options=context?.pendingProducts || context?.shownOptions;
+  if (!options?.length || !context || (!context.pendingProducts && !options.some(p=>p.id===context.productId))) return null;
+  const value=normalize(text).replace(/[,.!]+$/g,"").replace(/,\s*/g," ").replace(/\s+/g," ").trim();
+  const pick=value.match(/^(?:(?:eu )?(?:quero|prefiro|gostei d[ao]|fico com|vou querer) )?(?:[ao] )?(?:(?:modelo|opcao|numero) )?(primeir[ao]|segund[ao]|terceir[ao]|quart[ao]|[1-4])(?: (?:opcao|modelo))?(?: (?:no |na )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl|[2-4]gg))?(?: por favor)?$/);
+  if (!pick || (!context.pendingProducts && !pick[2] && /^\d$/.test(pick[1]))) return null;
+  const index=menuChoice(pick[1]);
+  if (typeof index!=="number" || !options[index])return null;
+  return {id:options[index].id,size:pick[2]?.toUpperCase()};
+}
+
 export function menuChoice(text: string): number | "none" | "compare" | "ambiguous" | null {
   text = normalize(text);
   if (/\bqual dess[ae]s\b|\bqual (?:voce |vc )?(?:indica|sugere)\b/.test(text)) return "compare";

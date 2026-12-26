@@ -107,9 +107,28 @@ test("Entrada pelo QR antes e depois de excluir um lead fictício", async()=>{
   await adminDb.collection("leads").doc(leadId).update({telefone:"5511000020199"});
   await attempt("A4",phone,3);
   assert.equal((await query("inbox_identity_reviews").where("reason","==","conflict").get()).size,1);
+  // An old primary opportunity can be missing even though the exact phone,
+  // live WhatsApp chat, contact and intake identity all agree on the new one.
+  const live=(await query("leads").get()).docs.find(d=>d.get("telefone")===legacy)!;
+  const profile=adminDb.collection("contacts").doc(live.get("contactId"));
+  const primary=tenantId+"_removed";
+  await profile.update({leadId:primary,primaryLeadId:primary,leadIds:[primary,live.id]});
+  await attempt("C1",legacy,3);
+  await attempt("C2",legacy,3);
+  assert.equal((await query("inbox_identity_reviews").where("reason","==","conflict").get()).size,3);
+  const linked=(await query("chats").get()).docs.find(d=>d.get("leadId")===live.id)!;
+  assert.equal(linked.get("contactId"),profile.id);
+  assert.equal((await adminDb.collection("leads").doc(primary).get()).exists,false);
+  await profile.update({leadId:live.id,primaryLeadId:live.id});
+  await attempt("C3",legacy,4);
+  await attempt("C3",legacy,4);
+  const received=(await query("messages").get()).docs.filter(d=>d.get("text")==="C3");
+  assert.equal(received.length,1);assert.equal(received[0].get("chatId"),linked.id);
+  assert.equal((await query("leads").get()).size,2);
+  assert.equal((await query("chats").get()).size,2);
   const client=(await query("leads").get()).docs.find(doc=>doc.id!==leadId)!;
   await adminDb.collection("leads").doc(tenantId+"_duplicate").set(client.data());
-  await attempt("B2",legacy,3);
+  await attempt("B2",legacy,4);
   assert.equal((await query("inbox_identity_reviews").where("reason","==","ambiguous").get()).size,1);
   assert.equal((await query("chat_outbound_jobs").get()).size,0);
 });

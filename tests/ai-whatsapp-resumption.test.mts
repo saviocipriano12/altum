@@ -66,3 +66,54 @@ test("photo is associated with one chosen model, not numbers or names outside th
   }
   assert.equal(photoMenuChoice("2",{...menu,awaitingPhotoChoice:false}),null);
 });
+
+import { alternativeGarmentTitle, modelListSubject, matchesNamedRequest, productDisplayName, catalogRequestText } from "../lib/shopify-conversation-catalog.ts";
+import { unverifiedCatalogClaim } from "../lib/ai-model-led-conversation.ts";
+
+test("a greeting with a product and a nickname must lead to a verifiable choice",()=>{
+  const request="Boa noite vocês tem camisa do galo ?";
+  const title=alternativeGarmentTitle(namedGarmentSearch(request)!);
+  assert.equal(title,"camisa Atlético Mineiro");
+  assert.ok(matchesNamedRequest(title!,"Camisa Atlético-Mineiro Reserva"));
+  assert.ok(!matchesNamedRequest(title!,"Camisa Atlético de Madrid"));
+  assert.ok(!alternativeGarmentTitle("galo"));
+  assert.ok(!alternativeGarmentTitle("camisa galo de barcelos"));
+  assert.ok(unverifiedCatalogClaim("Temos sim camisa do Galo. Qual modelo você quer ver?"));
+  assert.ok(unverifiedCatalogClaim("Temos camisa do Galo."));
+  assert.equal(productDisplayName("Camisa Atlético Mineiro 26\\27"),"Atlético Mineiro 26/27");
+  assert.equal(catalogRequestText("vocês têm do Galo?",{awaitingTeam:true,requestedText:"camisa tamanho G"} as any).includes("tamanho G"),true);
+});
+test("a request for options reuses the recent subject, never an unrelated order or stale topic",()=>{
+  const list="Quais modelos você tem disponível?";
+  for(const [question,result] of [["Boa noite vocês tem camisa do galo ?","camisa do galo"],["Vocês têm tênis de corrida?","tênis corrida"],["Tem fone bluetooth?","fone bluetooth"],["Quero ver sofás","sofás"]]) {
+    assert.equal(modelListSubject(list,question,37000),result);
+    assert.equal(modelListSubject(list,question,86400000),null);
+    assert.equal(modelListSubject("E o prazo de entrega?",question,5000),null);
+  }
+  for(const q of ["Cancela meu pedido","Quero falar com atendente","Tem camisa do Galo tamanho G?","Tem desconto?", "Tem café ou chá?"])assert.equal(modelListSubject(list,q,5000),null);
+});
+
+import {displayedChoice,usableCommerceContext,requestsSelectedPurchaseLink} from "../lib/shopify-conversation-catalog.ts";
+
+test("a customer may choose a model, then refer back to its number with a size",()=>{
+  const options = ["Solar","Lunar"].map((name,index)=>({id:"gid://shopify/Product/"+(index+1),name}));
+  const menu={connectionId:"fake",productId:"",productName:"",selection:{},updatedAt:new Date().toISOString(),pendingProducts:options};
+  assert.equal(displayedChoice("a segunda",menu)?.id,options[1].id);
+  const chosen=usableCommerceContext({...menu,productId:options[1].id,productName:"Lunar",pendingProducts:undefined,shownOptions:options});
+  assert.deepEqual(displayedChoice("Quero a segunda no G",chosen),{id:options[1].id,size:"G"});
+  assert.deepEqual(displayedChoice("a primeira tamanho M",chosen),{id:options[0].id,size:"M"});
+  for(const message of ["2","entrega na segunda","a segunda não","a segunda ou a primeira","duas no G","2 camisas","a primeira do outro time","a terceira no G","a segunda no G?"])
+    assert.equal(displayedChoice(message,chosen),null,message);
+  assert.equal(displayedChoice("segunda no G",{...chosen!,productId:"gid://shopify/Product/90"}),null);
+  assert.equal(displayedChoice("segunda no G",usableCommerceContext({...chosen,updatedAt:"2001-01-01"})),null);
+  const pending={...chosen!,selection:{Tamanho:"G"},awaitingPurchaseLink:true};
+  // An explicit intention to buy can trigger a fresh variant check without a prior pitch.
+  assert.ok(requestsSelectedPurchaseLink("Quero comprar",pending));
+  assert.ok(requestsSelectedPurchaseLink("Quero comprar",{...pending,awaitingPurchaseLink:false}));
+  for(const text of ["pode mandar o link","sim, quero fechar"]) {
+    assert.equal(requestsSelectedPurchaseLink(text,pending),true,text);
+    assert.equal(requestsSelectedPurchaseLink(text,{...pending,awaitingPurchaseLink:false}),false,text);
+  }
+  for(const text of ["Quero comprar outra","Ainda não quero comprar","Quero comprar mas não no G","Quero comprar duas","Não mande o link"])
+    assert.equal(requestsSelectedPurchaseLink(text,pending),false,text);
+});

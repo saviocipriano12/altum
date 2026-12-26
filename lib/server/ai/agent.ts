@@ -53,7 +53,7 @@ import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/li
 import { serviceEngineFor, respectsServicePilot } from "@/lib/ai-service-pilot";
 import { resolveServiceTurn, serviceOpening, explicitPriceSearch } from "./service-agent";
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
-import { matchesNamedRequest, pairedGarmentSearch, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, namedGarmentSearch, asksForModelSizes, alternateSizeInquiry, catalogSearchProposal, catalogTurnFallback, usableCommerceContext, selectedCatalogIntent, requestsSelectedPurchaseLink, requestsCatalogPhotos, productDimensionQuestion, collarInquiry, selectionRecap } from "@/lib/shopify-conversation-catalog";
+import { displayedChoice, asksToSeeModels, alternativeGarmentTitle, modelListSubject, matchesNamedRequest, pairedGarmentSearch, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, namedGarmentSearch, asksForModelSizes, alternateSizeInquiry, catalogSearchProposal, catalogTurnFallback, usableCommerceContext, selectedCatalogIntent, requestsSelectedPurchaseLink, requestsCatalogPhotos, productDimensionQuestion, collarInquiry, selectionRecap } from "@/lib/shopify-conversation-catalog";
 import { waitingForExample, exerciseTask, quotedNarrative, simplePixQuestion, verifiedTrialQuestion } from "./voice-context";
 import { budgetScenario, namedMenuPrice, acceptsRecommendation, priceReference, giftDiscoveryQuestion, hasDiscoveryRequest, hasShoppingConstraints, isCoolingComparison, isMenuReference } from "@/lib/catalog-discovery";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
@@ -5692,26 +5692,34 @@ export async function handleIncomingMessage(
         Object.entries(modelCommerceContext.selection).some(([key,val])=>/^(?:tamanho|size)$/i.test(key) && val.toUpperCase()===boundIntent.value))));
   const namedOffer = serviceProfile && !rememberedCatalog && /\b(?:curso|produto|modelo)\s+/i.test(inboundText)
     ? explicitPriceSearch(inboundText) : null;
+  const lastBuyer = catalogPreviousMessages.findLast(row=>row.sender==="client");
+  const lastBuyerAt = toDate(lastBuyer?.createdAt);
+  const repeatList = serviceProfile && modelCommerceContext?.choices?.length && rememberedCatalog?.searchQuery && asksToSeeModels(inboundText);
+  const listSubject = !repeatList && serviceProfile && !turnPolicy.resetCommercialTopic && lastBuyerAt && inboundReceivedAt &&
+    modelListSubject(inboundText,lastBuyer?.text || "",inboundReceivedAt.getTime()-lastBuyerAt.getTime());
   const namedItemRead = serviceProfile && (namedGarmentSearch(inboundText) || pairedGarmentSearch(inboundText));
-  const menuRead = serviceProfile && modelCommerceContext?.choices?.length &&
-    (asksForModelSizes(inboundText) || namedUniformChoice(inboundText, rememberedCatalog) || photoMenuChoice(inboundText, rememberedCatalog));
+  const menuRead = serviceProfile && modelCommerceContext && (displayedChoice(inboundText,rememberedCatalog) ||
+    (modelCommerceContext.choices?.length && (repeatList || asksForModelSizes(inboundText) ||
+      namedUniformChoice(inboundText, rememberedCatalog) || photoMenuChoice(inboundText, rememberedCatalog))));
   const directStoreRead = !exercise && modelLedConversation && (aiConfig.rollout.exclusiveTest || serviceProfile) && rolloutDecision.shouldRespond &&
     tenantContextConfigured && !usageGuardTriggered && !turnPolicy.resetCommercialTopic &&
     (messageType.toLowerCase() === "text" || serviceProfile && trustedAudioText) && !shouldHandoff(inboundText) &&
     !matchesEscalationTopic(inboundText, aiConfig.escalationTopics) &&
     specialistExecution.taskKind !== "human_handoff" && specialistExecution.allowedTools.includes("knowledge_read") &&
-    (namedItemRead || menuRead || namedOffer || guidedSize || explicitSelectionRead || boundMenuRead || boundIntent?.kind === "size" || boundIntent?.kind === "purchase_link" ||
+    (listSubject || namedItemRead || menuRead || namedOffer || guidedSize || explicitSelectionRead || boundMenuRead || boundIntent?.kind === "size" || boundIntent?.kind === "purchase_link" ||
       (modelCommerceContext?.product && !rememberedCatalog?.pendingProducts && productDimensionQuestion(inboundText))) &&
-    (namedItemRead || menuRead || namedOffer || guidedSize || explicitSelectionRead || Boolean(usableCommerceContext(rememberedCatalog)));
+    (listSubject || namedItemRead || menuRead || namedOffer || guidedSize || explicitSelectionRead || Boolean(usableCommerceContext(rememberedCatalog)));
   const resolutionStartedAt = Date.now();
   let liveCatalogTurn = (modelLedConversation && !directStoreRead) || confirmedTeamHandoff || appointmentChange || customerSetsTiming ? null : await lookupConversationCatalog({
     tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
-    inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
-    previousMessages: catalogPreviousMessages, requestedSize:guidedSize, interpretation:namedOffer,
+    inboundText:listSubject || inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
+    previousMessages: listSubject ? [] : catalogPreviousMessages, requestedSize:listSubject ? undefined : guidedSize,
+    interpretation:listSubject ? {kind:"product_search",confidence:1,query:listSubject,evidence:listSubject} : namedOffer,
     hasReplied: conversation.some((item) => item.sender === "agent"),
-    allowSemanticRetry: shouldUseProviderLlm,
+    allowSemanticRetry: shouldUseProviderLlm && !namedItemRead && !listSubject,
+    finalAttempt:Boolean(namedItemRead || listSubject),
     campaignOffer: effectiveLeadMemory?.campaignOfferName,
-    resetTopic: turnPolicy.resetCommercialTopic,
+    resetTopic: Boolean(listSubject) || turnPolicy.resetCommercialTopic,
     allowedTools: specialistExecution.taskKind === "human_handoff" ? [] : specialistExecution.allowedTools,
   });
   const inferredResponsePreference = inferResponseFormatPreference({
@@ -6122,8 +6130,10 @@ export async function handleIncomingMessage(
       confidence: 0.35, nextAction: "aguardar_cliente" };
   }
   // Never let the wrong product feed a CRM write, checkout or media request.
-  const requestedItem = namedGarmentSearch(inboundText);
   const offered = liveCatalogTurn?.context;
+  const literalItem = namedGarmentSearch(listSubject || inboundText);
+  const requestedItem = literalItem && offered?.searchQuery && offered.searchQuery===alternativeGarmentTitle(literalItem)
+    ? offered.searchQuery : literalItem;
   if (requestedItem && offered && !offered.aliasResolution?.matches?.length &&
       [offered.productName, ...(offered.pendingProducts || []).map(item=>item.name)]
         .some(name => name && !matchesNamedRequest(requestedItem,name))) {

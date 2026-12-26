@@ -10,7 +10,8 @@ export function normalizeMessageIntent(value: unknown): MessageIntent | undefine
 
 export function unverifiedCatalogClaim(value: string) {
   const text = value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  return /\b(?:temos|tenho|encontrei|oferecemos)\b(?!\s+(?:anotado|registrado|salvo|entendido))[^.!?]{0,110}\b(?:opcoes|modelos|tamanhos?|estoque|camisetas?|camisas|moletons?)\b/.test(text)
+  return /^(?:(?:oi|ola|boa noite|bom dia|boa tarde)[!, .]+)?(?:temos|tenho)[, ]+sim\b/.test(text)
+    || /\b(?:temos|tenho|encontrei|oferecemos)\b(?!\s+(?:anotado|registrado|salvo|entendido))[^.!?]{0,110}\b(?:opcoes|modelos|tamanhos?|estoque|camisetas?|camisas?|moletons?)\b/.test(text)
     || /\b(?:esta|estao|temos|tenho)\b[^.!?]{0,50}\b(?:disponivel|disponiveis|em estoque|pronta entrega)\b/.test(text)
     || /\b(?:vou|vamos|irei)\s+(?:(?:te|lhe|agora)\s+)?(?:buscar|procurar|consultar|verificar)\b/.test(text);
 }

@@ -11,7 +11,7 @@ import { acceptsRecommendation, buyerCeiling, guidedOptions, hasShoppingConstrai
 import { budgetScenario, isCoolingComparison, namedMenuPrice, priceReference } from "@/lib/catalog-discovery";
 import { alternateSizeInquiry, checkAlternateSize, menuChoice } from "@/lib/shopify-conversation-catalog";
 import { shopifyConnectionLease, assertShopifyConnectionLease } from "./shopify-connection-authority";
-import { pairedGarmentSearch, garmentConstraints, matchesNamedRequest, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, asksForModelSizes, confirmedModelSizes, namedGarmentSearch, declinesLink, requestsCatalogPhotos } from "@/lib/shopify-conversation-catalog";
+import { displayedChoice, asksToSeeModels, alternativeGarmentTitle, pairedGarmentSearch, garmentConstraints, matchesNamedRequest, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, asksForModelSizes, confirmedModelSizes, namedGarmentSearch, declinesLink, requestsCatalogPhotos } from "@/lib/shopify-conversation-catalog";
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalogConversation,
   collarInquiry, readCollar, productDimensionQuestion, readProductDimension,
@@ -65,9 +65,10 @@ export async function lookupConversationCatalog(input: {
     || candidate.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
     || input.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
   ) ? null : candidate;
+  const explicitPick = displayedChoice(input.inboundText,bound);
   const priceIntent = bound?.brief && priceReference(input.inboundText);
   const choice = priceIntent ? "compare" : menuReference ? menuChoice(input.inboundText) : null;
-  const redisplay = bound?.brief && bound.shownOptions && (typeof choice === "number" || choice === "compare");
+  const redisplay = !bound?.pendingProducts && bound?.shownOptions && (explicitPick || (bound.brief && (typeof choice === "number" || choice === "compare")));
   const previous = redisplay && bound ? { ...bound, productId: "", productName: "", selection: {},
     pendingProducts: bound.shownOptions, awaitingPurchaseLink: false } : bound;
   const comparing = Boolean(previous?.brief && previous.pendingProducts && choice === "compare");
@@ -80,7 +81,7 @@ export async function lookupConversationCatalog(input: {
   const namedOption = names?.length===1 ? names[0] : namedUniformChoice(input.inboundText, previous);
   const mediaDeclined = catalogPhotosDeclined(input.inboundText,input.previousMessages);
   const photoChoice = mediaDeclined ? null : photoMenuChoice(input.inboundText, previous);
-  const selecting = Boolean(previous?.pendingProducts && (typeof choice === "number" || namedOption || photoChoice));
+  const selecting = Boolean(previous?.pendingProducts && (explicitPick || typeof choice === "number" || namedOption || photoChoice));
   let recommended = acceptsRecommendation(input.inboundText) && previous?.brief &&
     previous.pendingProducts?.find(p => p.id === previous.recommendedProductId);
   const guided = !literalSearch && !!input.requestedSize && hasShoppingConstraints(input.inboundText) && !selecting && !recommended;
@@ -93,7 +94,8 @@ export async function lookupConversationCatalog(input: {
   const browse = comparing || guided && !interpretedQuery || !interpretedQuery && !selecting && !recommended && (!previous?.productId || !referentialIntent && hasShoppingConstraints(input.inboundText)) && !!browseData && typeof browseData.evidence === "string" && !!browseData.evidence.trim()
     && input.inboundText.toLowerCase().includes(browseData.evidence.trim().toLowerCase())
     && typeof browseData.confidence === "number" && Number.isFinite(browseData.confidence) && browseData.confidence >= 0.9 && browseData.confidence <= 1;
-  const sizeOverview = !selecting && asksForModelSizes(input.inboundText);
+  const repeatList = !selecting && Boolean(previous?.pendingProducts?.length && previous.searchQuery) && asksToSeeModels(input.inboundText);
+  const sizeOverview = !selecting && (repeatList || asksForModelSizes(input.inboundText));
   const continueSelection = continuation && !interpretedQuery && Boolean(input.leadId) && selectedCatalogIntent(input.inboundText)?.kind !== "size" && previous?.productId && !previous.pendingProducts
     && previous.leadId === input.leadId && (previous.commercialSelectionId || "") === (input.commercialSelectionId || "");
   // A verified fabric comparison may read only the options already shown.
@@ -141,8 +143,10 @@ export async function lookupConversationCatalog(input: {
     /\b(?:manda|envia|passa)(?:r)? (?:me )?(?:o )?link\b/i.test(input.inboundText);
   const websiteRequested = !declinesLink(input.inboundText) && wantsStoreWebsite(input.inboundText)
     || Boolean(!purchaseLinkRequested && compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
+  const literalMenu = namedGarmentSearch(compatiblePrevious?.requestedText || "");
+  const confirmedAlternate = literalMenu && alternativeGarmentTitle(literalMenu);
   const menuSearch = sizeOverview && compatiblePrevious?.pendingProducts &&
-    (namedGarmentSearch(compatiblePrevious.requestedText || "") || compatiblePrevious.searchQuery);
+    (confirmedAlternate && compatiblePrevious.searchQuery===confirmedAlternate ? confirmedAlternate : literalMenu || compatiblePrevious.searchQuery);
   const photoRequested = !mediaDeclined && (requestsCatalogPhotos(input.inboundText) || Boolean(photoChoice));
   if (photoRequested && !sizeOverview && !selecting && !interpretedQuery && compatiblePrevious?.pendingProducts?.length) {
     return present({ ...catalogTurnFallback("photo_selection","De qual modelo da lista você quer a foto? Pode me dizer o número ou o nome."),
@@ -155,7 +159,8 @@ export async function lookupConversationCatalog(input: {
   const selectedLink = purchaseLinkRequested && compatiblePrevious?.productId && !compatiblePrevious.pendingProducts &&
     !interpretedQuery && !photoRequested && requestsSelectedPurchaseLink(input.inboundText, compatiblePrevious);
   if (!namedOption && !photoChoice && !menuSearch && !selectedLink && !inquiry && !recommended && !(comparing && priceIntent) && contextualFollowup.turn?.status === "unsupported_media") return present(contextualFollowup.turn);
-  let followup: ReturnType<typeof catalogFollowup> = photoChoice ? { productId: photoChoice } : namedOption ? {productId:namedOption.id} : recommended ? { productId: recommended.id }
+  let followup: ReturnType<typeof catalogFollowup> = explicitPick && compatiblePrevious?.pendingProducts?.some(p=>p.id===explicitPick.id)
+    ? {productId:explicitPick.id} : photoChoice ? { productId: photoChoice } : namedOption ? {productId:namedOption.id} : recommended ? { productId: recommended.id }
     : compatiblePrevious?.productId && (scenario || collar || selectedLink || continueSelection || (photoRequested || sizeOverview) && !interpretedQuery)
     ? { productId: compatiblePrevious.productId } : contextualFollowup;
   // A fresh, verified search must not silently become the previous product's ID.
@@ -173,7 +178,7 @@ export async function lookupConversationCatalog(input: {
     ? applySelectedCatalogSize(compatiblePrevious, selectionIntent.value, new Date().toISOString()) : compatiblePrevious;
   const phrase = followup.productId ? "" : interpretedQuery || followup.query || catalogSearchPhrase(requestText);
   // A campaign supplies a search hint only, never evidence of a product match.
-  const query = menuSearch || allowedSearchTerms(phrase || (!compatiblePrevious ? catalogSearchPhrase(input.campaignOffer || "") : ""), input.inboundText);
+  let query = menuSearch || allowedSearchTerms(phrase || (!compatiblePrevious ? catalogSearchPhrase(input.campaignOffer || "") : ""), input.inboundText);
   if (!checkListSize && !browse && !query && !compatiblePrevious?.productId && !followup.productId && !websiteRequested) return present(catalogTurnFallback("product_required", "Qual produto você quer consultar?"));
   try {
     const data = connection.data();
@@ -230,8 +235,18 @@ export async function lookupConversationCatalog(input: {
       // Keep the displayed order on refresh. A legacy generic menu can contain
       // entirely different names, so rebuild that one from the customer request.
       const current = compatiblePrevious.pendingProducts.flatMap(item=>products.filter(p=>p.id===item.id));
-      const models = (current.length ? current : products).slice(0,4);
+      const models = (repeatList ? current.filter(p=>p.status==="ACTIVE" && p.onlineStoreUrl && p.variantsComplete && p.variants.some(v=>v.availability==="in_stock"))
+        : current.length ? current : products.filter(p=>!literalMenu || matchesNamedRequest(menuSearch,p.name))).slice(0,4);
       if (!models.length) return unavailable();
+      if (repeatList) {
+        const rows=models.map((p,i)=>{
+          const sizes=confirmedModelSizes(p);
+          return (i+1)+") "+productDisplayName(p.name)+(sizes.length ? " · "+sizes.join(", ") : "");
+        });
+        return present({...catalogTurnFallback("product_selection","Confira as opções com estoque agora.\n\n"+rows.join("\n")+"\n\nQual delas você quer ver mais de perto?"),
+          verifiedInventory:true,checkedAt:fresh.checkedAt,context:{...compatiblePrevious,updatedAt:fresh.checkedAt,
+          pendingProducts:models.map(p=>({id:p.id,name:p.name.slice(0,300)})),candidatesComplete:false}});
+      }
       const sizes = models.map(confirmedModelSizes);
       const rows = models.map((item,i)=>(i+1)+") "+productDisplayName(item.name)+" · "+
         (sizes[i].join(", ") || "tamanhos a confirmar"));
@@ -304,8 +319,30 @@ export async function lookupConversationCatalog(input: {
           productsComplete: result.productsComplete && search.complete && result.products.every(product => product.tagsComplete === true) };
       }
     }
+    // Literal title and exact merchant tags take precedence over a nickname.
+    // An alternate title can only offer a choice, never select or purchase it.
+    const alternate = literalSearch && !followup.productId && !browse && !purchaseLinkRequested &&
+      !catalog.products.length && catalog.productsComplete && alternativeGarmentTitle(literalSearch);
+    if (alternate) {
+      const other = await lookup({query:alternate});
+      const age = Date.now()-Date.parse(other.checkedAt);
+      if (other.connectionId !== connection.id || other.source !== "shopify_live" ||
+          !Number.isFinite(age) || age < 0 || age > 30_000) return unavailable();
+      const matches = other.products.filter(p=>matchesNamedRequest(alternate,p.name) &&
+        matchesCatalogAudience(p,input.inboundText) && p.status==="ACTIVE" && p.onlineStoreUrl &&
+        p.variantsComplete && p.variants.some(v=>v.availability==="in_stock") &&
+        p.name.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase().split(/[^a-z0-9]+/).includes(alternate.split(" ")[0]));
+      if (matches.length) {
+        // Force explicit selection even for one alternative. Do not claim that
+        // this suggestion is the only possible meaning of the nickname.
+        catalog={...other,products:matches,productsComplete:false};
+        query=alternate;
+        aliasResolution=undefined;
+      }
+    }
     if(literalSearch && !aliasResolution){
-      catalog={...catalog,products:catalog.products.filter(p=>matchesNamedRequest(literalSearch,p.name))};
+      const required=alternate && query===alternate ? alternate : literalSearch;
+      catalog={...catalog,products:catalog.products.filter(p=>matchesNamedRequest(required,p.name))};
     }
     if(literalSearch && constraints.ceiling!==null){
       const limit=constraints.ceiling;
@@ -318,7 +355,7 @@ export async function lookupConversationCatalog(input: {
       catalog={...catalog,products:within};
     }
     // A size in this question is a search constraint, not a new default.
-    const sizes = input.inboundText.match(/\b(?:pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl|[2-4]gg)\b/gi);
+    const sizes = input.inboundText.match(/(?<![\p{L}\p{M}\d])(?:pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl|[2-4]gg)(?![\p{L}\p{M}\d])/giu);
     const namedSize = literalSearch && sizes?.length===1 && !/\b(?:talvez|ou|se eu|n[aã]o|nem|sem)\b/i.test(input.inboundText)
       ? sizes[0].toUpperCase() : null;
     if (namedSize && catalog.products.length>1) {
@@ -332,11 +369,11 @@ export async function lookupConversationCatalog(input: {
       }
       catalog = {...catalog,products:matching};
     }
-    const oldRequest = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i.test(input.inboundText)
-      ? (compatiblePrevious?.requestedText || "").replace(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/gi, "") : compatiblePrevious?.requestedText || "";
+    const oldRequest = /(?<![\p{L}\p{M}\d])(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?![\p{L}\p{M}\d])/iu.test(input.inboundText)
+      ? (compatiblePrevious?.requestedText || "").replace(/(?<![\p{L}\p{M}\d])(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?![\p{L}\p{M}\d])/giu, "") : compatiblePrevious?.requestedText || "";
     const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : requestText;
     const brief = followup.productId ? compatiblePrevious?.brief : null;
-    const size = selectionIntent?.kind === "size" ? selectionIntent.value : literalSearch ? undefined : input.requestedSize || brief?.size;
+    const size = explicitPick?.size || (selectionIntent?.kind === "size" ? selectionIntent.value : literalSearch ? undefined : input.requestedSize || brief?.size);
     if (correctingLink && compatiblePrevious && catalog.products.length === 1) {
       const prior = resolveCatalogConversation({ catalog, inboundText: "", previous: compatiblePrevious, purchaseLinkRequested: true });
       const url = prior.verifiedUrls?.[0];
@@ -381,6 +418,9 @@ export async function lookupConversationCatalog(input: {
         }
       }
     }
+    const displayed = compatiblePrevious?.pendingProducts || compatiblePrevious?.shownOptions;
+    if (turn.context?.productId && followup.productId===turn.context.productId && !turn.context.pendingProducts &&
+        displayed?.some(p=>p.id===turn.context?.productId)) turn.context.shownOptions=displayed;
     const sizedProduct = sizeOverview && turn.context?.productId && !turn.context.pendingProducts &&
       catalog.products.find(item=>item.id===turn.context?.productId);
     const stockSizes = sizedProduct ? confirmedModelSizes(sizedProduct) : [];
@@ -444,6 +484,7 @@ export async function lookupConversationCatalog(input: {
     }
     // A repeat price check should not pitch the same checkout again.
     if (exclusiveTest && compatiblePrevious?.productId && turn.context?.productId===compatiblePrevious.productId &&
+        !brief &&
         !photoRequested && !purchaseLinkRequested && turn.reason==="shopify_live_in_stock" && turn.verifiedPrice &&
         turn.variantId && catalog.currency==="BRL" && !/\b(?:entrega|chega|recebo)\b/i.test(input.inboundText)) {
       const variant=catalog.products.find(p=>p.id===compatiblePrevious.productId)?.variants.find(v=>v.id===turn.variantId);
@@ -452,7 +493,16 @@ export async function lookupConversationCatalog(input: {
         const details=variant.options.filter(o=>o.value!=="Default Title").map(o=>o.value).join(", ");
         turn.responseText=productDisplayName(turn.context.productName)+(details?" ("+details+")":"")+" está disponível por "+
           (cents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})+".";
+        const newChoice=Object.entries(turn.context.selection).some(([key,value])=>compatiblePrevious.selection[key]!==value);
+        if (newChoice && turn.context.awaitingPurchaseLink && !declinesLink(input.inboundText) && !/\b(?:valor|pre[çc]o|quanto)\b/i.test(input.inboundText))
+          turn.responseText+="\n\nQuer que eu te mande o link para comprar?";
+        else turn.context.awaitingPurchaseLink=false;
       }
+    }
+    if (alternate && query===alternate && turn.context?.pendingProducts?.length) {
+      turn.responseText="Encontrei estas opções do "+alternate.split(" ").slice(1).join(" ")+".\n\n"+
+        turn.context.pendingProducts.map((p,i)=>(i+1)+") "+productDisplayName(p.name)).join("\n")+
+        "\n\nQuer ver uma foto ou conferir os tamanhos de algum deles?";
     }
     if (turn.context && aliasResolution) turn.context.aliasResolution = aliasResolution;
     if (turn.context && query) turn.context.searchQuery = query;
@@ -478,7 +528,7 @@ export async function lookupConversationCatalog(input: {
         const candidate = resolveCatalogConversation({ catalog: { ...alternatives, products: [product], productsComplete: true }, inboundText: alternativeText });
         // A stated size needs a verified available variant; no size means models
         // may be presented as choices, never as confirmed stock or replacements.
-        const sizeMentioned = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i.test(alternativeText);
+        const sizeMentioned = /(?<![\p{L}\p{M}\d])(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?![\p{L}\p{M}\d])/iu.test(alternativeText);
         return sizeMentioned ? candidate.status === "in_stock" : product.variants.some((variant) => variant.availability === "in_stock");
       });
       if (alternatives.products.length) {
