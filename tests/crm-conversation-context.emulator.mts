@@ -146,7 +146,8 @@ test("the real passive observer creates its return in the projection commit",asy
 
 async function stageFixture(actions:Array<Record<string,unknown>>=[{type:"create_task",title:"Retorno da regra comercial"}]){
   const f=await projectionFixture(),automation=adminDb.collection("automations").doc(`${f.lead.id}_rule`);
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({tenantId,mode:"custom",modules:{crm:true},limits:{}});
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await automation.set({tenantId,name:"Regra ficticia",trigger:"lead_stage_changed",enabled:true,status:"active",conditions:{sourceIn:[f.lead.id]},actions});
   assert.equal(await f.commit(),true);const root=adminDb.collection("jobs").doc(conversationStageTransitionId(f.fence));assert.equal((await root.get()).data()?.status,"ready");
   return {...f,root,automation};

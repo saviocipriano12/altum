@@ -6,10 +6,15 @@ import { connectionConfigFromDoc, getCommerceProvider, readCommerceCredentials }
 import type { AiConversationRollout } from "@/lib/ai-conversation-rollout";
 import { isExplicitAiTestConversation } from "@/lib/ai-exclusive-test-safety";
 import { merchantAliasSearch, matchingMerchantTag } from "@/lib/catalog-merchant-alias";
+import { allowedSearchTerms, matchesCatalogAudience } from "@/lib/catalog-product-audience";
+import { acceptsRecommendation, buyerCeiling, guidedOptions, hasShoppingConstraints, isMenuReference, itemCents, newRecipient, quoteSubtotal, requestedUnits, shoppingTitle } from "@/lib/catalog-discovery";
+import { budgetScenario, isCoolingComparison, namedMenuPrice, priceReference } from "@/lib/catalog-discovery";
+import { alternateSizeInquiry, checkAlternateSize, menuChoice } from "@/lib/shopify-conversation-catalog";
 import { shopifyConnectionLease, assertShopifyConnectionLease } from "./shopify-connection-authority";
-import { requestsCatalogPhotos } from "@/lib/shopify-conversation-catalog";
+import { declinesLink, requestsCatalogPhotos } from "@/lib/shopify-conversation-catalog";
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalogConversation,
+  collarInquiry, readCollar, productDimensionQuestion, readProductDimension,
   usableCommerceContext, selectedCatalogIntent, applySelectedCatalogSize, isLiveCatalogPilotAllowed, catalogFollowup, catalogSocialReply, wantsStoreWebsite,
   welcomeCatalogTurn, resolveStoreWebsite, acceptedCatalogInterpretation, isProtectedCommerceTurn,
   catalogAlternativePhrase, catalogRecoveryTurn, productDisplayName, catalogDiscoveryTurn, catalogRequestText, requestsSelectedPurchaseLink,
@@ -22,7 +27,7 @@ export async function lookupConversationCatalog(input: {
   allowedTools: readonly string[]; resetTopic?: boolean; preview?: boolean;
   hasReplied?: boolean;
   // Must be the tenant/lead/source-bounded history, excluding the current turn.
-  previousMessages?: readonly { sender: string; text: string }[];
+  previousMessages?: readonly { sender: string; text: string; deliveryStatus?: string | null }[];
   interpretation?: unknown; allowSemanticRetry?: boolean; finalAttempt?: boolean;
   continuation?: unknown;
   requestedSize?: string | null;
@@ -32,33 +37,66 @@ export async function lookupConversationCatalog(input: {
 }): Promise<CommerceConversationTurn | null> {
   // Publication does not silently activate new replies to real customers.
   if (!input.preview && process.env.SHOPIFY_LIVE_CATALOG_MODE !== "live" && !input.chatId) return null;
-  const recent = input.resetTopic ? null : usableCommerceContext(input.context);
+  const reset = input.resetTopic || newRecipient(input.inboundText);
+  const recent = reset ? null : usableCommerceContext(input.context);
   const continuation = acceptedCatalogContinuation(input.continuation, input.inboundText);
-  const referentialIntent = selectedCatalogIntent(input.inboundText) || continuation;
+  const inquiry = alternateSizeInquiry(input.inboundText);
+  const collar = collarInquiry(input.inboundText);
+  const dimension = productDimensionQuestion(input.inboundText);
+  const scenario = budgetScenario(input.inboundText);
+  const referentialIntent = selectedCatalogIntent(input.inboundText) || continuation || inquiry || collar || dimension || scenario ||
+    (/\blink\b/i.test(input.inboundText) && requestsSelectedPurchaseLink(input.inboundText, usableCommerceContext(input.context, Date.now(), 90 * 86_400_000)));
   let purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, null);
   // A greeting after a pause must not erase the buyer's stored preferences.
   // Only same-lead/selection references survive; every commercial claim still
   // requires a fresh provider lookup before a product or link can be offered.
-  const durable = !recent && !input.resetTopic && (referentialIntent || catalogSocialReply(input.inboundText) || requestsCatalogPhotos(input.inboundText)) && input.leadId
+  const menuReference = isMenuReference(input.inboundText);
+  const durable = !recent && !reset && (referentialIntent || menuReference || catalogSocialReply(input.inboundText) || requestsCatalogPhotos(input.inboundText)) && input.leadId
     ? usableCommerceContext(input.context, Date.now(), 90 * 86_400_000) : null;
   const candidate = recent || (durable && (durable.productId || durable.pendingProducts || durable.discovery) && durable.leadId === input.leadId ? durable : null);
-  const previous = candidate && (
+  const bound = candidate && (
     candidate.leadId && candidate.leadId !== input.leadId
     || candidate.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
     || input.commercialSelectionId && candidate.commercialSelectionId !== input.commercialSelectionId
   ) ? null : candidate;
-  const interpretedQuery = acceptedCatalogInterpretation(input.interpretation, input.inboundText);
+  const priceIntent = bound?.brief && priceReference(input.inboundText);
+  const choice = priceIntent ? "compare" : menuReference ? menuChoice(input.inboundText) : null;
+  const redisplay = bound?.brief && bound.shownOptions && (typeof choice === "number" || choice === "compare");
+  const previous = redisplay && bound ? { ...bound, productId: "", productName: "", selection: {},
+    pendingProducts: bound.shownOptions, awaitingPurchaseLink: false } : bound;
+  const comparing = Boolean(previous?.brief && previous.pendingProducts && choice === "compare");
+  const checkListSize = previous?.pendingProducts && !previous.brief && input.requestedSize &&
+    /^(?:(?:eu )?(?:uso|visto|tamanho) )?(?:pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?:[, .]+(?:quero|queria|gostaria de|posso) ver (?:as )?opcoes)?[.! ]*$/.test(
+      input.inboundText.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase().trim());
+  const named = namedMenuPrice(input.inboundText);
+  const names = named && previous?.brief ? previous.pendingProducts?.filter(item=>
+    item.name.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase()===named) : null;
+  const namedOption = names?.length===1 ? names[0] : null;
+  const selecting = Boolean(previous?.pendingProducts && (typeof choice === "number" || namedOption));
+  let recommended = acceptsRecommendation(input.inboundText) && previous?.brief &&
+    previous.pendingProducts?.find(p => p.id === previous.recommendedProductId);
+  const guided = !!input.requestedSize && hasShoppingConstraints(input.inboundText) && !selecting && !recommended;
+  const proposedQuery = acceptedCatalogInterpretation(input.interpretation, input.inboundText);
+  const interpretedQuery = guided ? shoppingTitle(proposedQuery, input.inboundText) : proposedQuery;
   // A continuation with no existing product cannot turn conversational filler
   // into a title search. Let the planner repair its tool choice instead.
-  if (continuation && !interpretedQuery && (!previous || !previous.productId && !previous.pendingProducts)) return null;
+  if (!guided && continuation && !interpretedQuery && (!previous || !previous.productId && !previous.pendingProducts)) return null;
   const browseData = input.browse && typeof input.browse === "object" ? input.browse as Record<string, unknown> : null;
-  const browse = !!browseData && typeof browseData.evidence === "string" && !!browseData.evidence.trim()
+  const browse = comparing || guided && !interpretedQuery || !selecting && !recommended && (!previous?.productId || !referentialIntent && hasShoppingConstraints(input.inboundText)) && !!browseData && typeof browseData.evidence === "string" && !!browseData.evidence.trim()
     && input.inboundText.toLowerCase().includes(browseData.evidence.trim().toLowerCase())
     && typeof browseData.confidence === "number" && Number.isFinite(browseData.confidence) && browseData.confidence >= 0.9 && browseData.confidence <= 1;
   const continueSelection = continuation && !interpretedQuery && Boolean(input.leadId) && selectedCatalogIntent(input.inboundText)?.kind !== "size" && previous?.productId && !previous.pendingProducts
     && previous.leadId === input.leadId && (previous.commercialSelectionId || "") === (input.commercialSelectionId || "");
-  if (!input.allowedTools.includes("knowledge_read") || isProtectedCommerceTurn(input.inboundText)
-    || (!isCatalogTurn(input.inboundText, previous) && !interpretedQuery && !continueSelection && !browse)) return null;
+  // A verified fabric comparison may read only the options already shown.
+  const fabricComparison = comparing && isCoolingComparison(input.inboundText) &&
+    !isProtectedCommerceTurn(input.inboundText.replace(/\btecido respir[aá]vel\b/gi,""));
+  // Only a fully parsed subtotal explicitly excluding shipping. Keep the
+  // protection for all actual shipping questions and mixed requests.
+  const excludeShipping = /\bsem (?:incluir |o )?frete[?.! ]*$/i;
+  const subtotalOnly = scenario && excludeShipping.test(input.inboundText)
+    && !isProtectedCommerceTurn(input.inboundText.replace(excludeShipping,""));
+  if (!input.allowedTools.includes("knowledge_read") || (isProtectedCommerceTurn(input.inboundText) && !fabricComparison && !subtotalOnly)
+    || (!isCatalogTurn(input.inboundText, previous) && !fabricComparison && !scenario && !interpretedQuery && !continueSelection && !browse && !selecting && !recommended && !checkListSize)) return null;
   const exclusiveTest = isExplicitAiTestConversation(input);
   const unavailable = () => catalogRecoveryTurn(catalogTurnFallback("unavailable", ""), "lookup_unavailable", catalogSearchPhrase(input.inboundText));
   const stores = (process.env.SHOPIFY_LIVE_CATALOG_STORES || "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean);
@@ -75,7 +113,10 @@ export async function lookupConversationCatalog(input: {
   try { await assertTenantModule(input.tenantId, "commerce"); } catch { return exclusiveTest ? unavailable() : null; }
   if (connections.length !== 1 || snap.size === 20) return catalogTurnFallback("store_selection", "Há mais de uma loja possível. De qual loja e modelo você quer saber?");
   const connection = connections[0];
-  const compatiblePrevious = restoreCatalogDiscoveryContext(previous?.connectionId === connection.id ? previous : null, input.previousMessages);
+  const compatiblePrevious = restoreCatalogDiscoveryContext(previous?.connectionId === connection.id ? previous : null, reset ? [] : input.previousMessages);
+  if (scenario && (!compatiblePrevious?.productId || compatiblePrevious.pendingProducts)) return null;
+  if ((collar || dimension) && (!compatiblePrevious?.productId || compatiblePrevious.pendingProducts)) return null;
+  if ((selecting || comparing || recommended || checkListSize) && !compatiblePrevious?.pendingProducts) return null;
   const present = (turn: CommerceConversationTurn) => welcomeCatalogTurn(turn, input.hasReplied !== false);
   const social = catalogSocialReply(input.inboundText);
   if (social) return { ...catalogTurnFallback("social", social), decision: "respond", context: compatiblePrevious || {
@@ -83,43 +124,105 @@ export async function lookupConversationCatalog(input: {
   } };
   const requestText = catalogRequestText(input.inboundText, compatiblePrevious);
   const discovery = catalogDiscoveryTurn(input.inboundText, compatiblePrevious, connection.id);
-  if (discovery && !browse && !wantsStoreWebsite(input.inboundText)) return present(discovery);
+  if (discovery && !browse && !guided && !recommended && !wantsStoreWebsite(input.inboundText)) return present(discovery);
   purchaseLinkRequested = requestsSelectedPurchaseLink(input.inboundText, compatiblePrevious)
     || Boolean(continueSelection && continuation === "purchase_link");
-  const websiteRequested = wantsStoreWebsite(input.inboundText)
+  if (declinesLink(input.inboundText) || selecting || comparing) purchaseLinkRequested = false;
+  if (recommended) purchaseLinkRequested = !declinesLink(input.inboundText) &&
+    /\b(?:manda|envia|passa)(?:r)? (?:me )?(?:o )?link\b/i.test(input.inboundText);
+  const websiteRequested = !declinesLink(input.inboundText) && wantsStoreWebsite(input.inboundText)
     || Boolean(!purchaseLinkRequested && compatiblePrevious?.awaitingWebsite && /^(sim|quero|pode|pode sim|manda|pode mandar)[!.\s]*$/i.test(input.inboundText.trim()));
   const photoRequested = requestsCatalogPhotos(input.inboundText);
-  const followupText = photoRequested ? input.inboundText.replace(/\b(fotos?|imagens?)\b/giu, "") : input.inboundText;
+  const followupText = photoRequested ? input.inboundText.replace(/\b(fotos?|imagem|imagens)\b/giu, "") : input.inboundText;
   const contextualFollowup = catalogFollowup(followupText, compatiblePrevious || {
     connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
   });
-  if (contextualFollowup.turn?.status === "unsupported_media") return present(contextualFollowup.turn);
-  const followup: ReturnType<typeof catalogFollowup> = contextualFollowup.turn?.status === "unsupported_media"
-    ? contextualFollowup : continueSelection && compatiblePrevious?.productId
-    ? { productId: compatiblePrevious.productId } : photoRequested && compatiblePrevious?.productId && !interpretedQuery
-    ? { productId: compatiblePrevious.productId } : catalogFollowup(followupText, compatiblePrevious || {
-    connectionId: connection.id, productId: "", productName: "", selection: {}, updatedAt: new Date().toISOString(), discovery: true,
-  });
-  if (followup.turn && !browse && !websiteRequested && !interpretedQuery) return present({ ...followup.turn,
+  const selectedLink = purchaseLinkRequested && compatiblePrevious?.productId && !compatiblePrevious.pendingProducts &&
+    !interpretedQuery && !photoRequested && requestsSelectedPurchaseLink(input.inboundText, compatiblePrevious);
+  if (!selectedLink && !inquiry && !recommended && !(comparing && priceIntent) && contextualFollowup.turn?.status === "unsupported_media") return present(contextualFollowup.turn);
+  let followup: ReturnType<typeof catalogFollowup> = namedOption ? {productId:namedOption.id} : recommended ? { productId: recommended.id }
+    : compatiblePrevious?.productId && (scenario || collar || selectedLink || continueSelection || photoRequested && !interpretedQuery)
+    ? { productId: compatiblePrevious.productId } : contextualFollowup;
+  if (selecting && !followup.productId) return present(followup.turn || catalogTurnFallback("product_selection", "Qual das opções da lista você quer conferir?"));
+  if (!checkListSize && !inquiry && followup.turn && !browse && !websiteRequested && !interpretedQuery) return present({ ...followup.turn,
     needsInterpretation: Boolean(followup.turn.needsInterpretation && input.allowSemanticRetry && !input.finalAttempt) });
   const selectionIntent = compatiblePrevious?.productId && followup.productId === compatiblePrevious.productId
     ? selectedCatalogIntent(input.inboundText) : null;
+  const lastReply = input.previousMessages?.at(-1);
+  const correctingLink = selectionIntent?.kind === "size" && !declinesLink(input.inboundText) && !photoRequested &&
+    lastReply?.sender === "agent" && ["sent", "delivered", "read"].includes(lastReply.deliveryStatus || "") &&
+    /\b(?:tinha dito|corrigindo|eu disse|na verdade)\b/i.test(input.inboundText);
   const revisedSelection = compatiblePrevious && selectionIntent?.kind === "size"
     ? applySelectedCatalogSize(compatiblePrevious, selectionIntent.value, new Date().toISOString()) : compatiblePrevious;
   const phrase = followup.productId ? "" : interpretedQuery || followup.query || catalogSearchPhrase(requestText);
   // A campaign supplies a search hint only, never evidence of a product match.
-  const query = phrase || (!compatiblePrevious ? catalogSearchPhrase(input.campaignOffer || "") : "");
-  if (!browse && !query && !compatiblePrevious?.productId && !followup.productId && !websiteRequested) return present(catalogTurnFallback("product_required", "Qual é o modelo da camisa e a temporada que você procura?"));
+  const query = allowedSearchTerms(phrase || (!compatiblePrevious ? catalogSearchPhrase(input.campaignOffer || "") : ""), input.inboundText);
+  if (!checkListSize && !browse && !query && !compatiblePrevious?.productId && !followup.productId && !websiteRequested) return present(catalogTurnFallback("product_required", "Qual produto você quer consultar?"));
   try {
     const data = connection.data();
     const provider = getCommerceProvider(data.provider);
     if (!provider.lookupCatalog) return catalogTurnFallback("unavailable", "Não consegui consultar a loja agora. Posso pedir à equipe para verificar?");
     const lookup = (params: { query?: string; productId?: string; browse?: boolean }) => provider.lookupCatalog!({ connection: connectionConfigFromDoc(connection.id, data), credentials: readCommerceCredentials(data.apiCredentials), ...params });
+    if (scenario && compatiblePrevious?.productId) {
+      const fresh = await lookup({productId:compatiblePrevious.productId});
+      const verified = resolveCatalogConversation({catalog:fresh,inboundText:"",previous:compatiblePrevious,purchaseLinkRequested:false});
+      const variant = fresh.products.find(p=>p.id===compatiblePrevious.productId)?.variants.find(v=>v.id===verified.variantId);
+      const cents = fresh.connectionId===compatiblePrevious.connectionId && fresh.currency==="BRL" && variant && itemCents(variant.price);
+      const brief = compatiblePrevious.brief;
+      if (!brief?.ceilingCents || scenario.ceiling && scenario.ceiling!==brief.ceilingCents)
+        return present(catalogTurnFallback("budget_required","Qual limite em reais devo considerar para essa conta?"));
+      if (!cents || verified.status!=="in_stock" || !variant || !verified.verifiedPrice)
+        return present(catalogTurnFallback("price_required","Ainda não consegui confirmar o preço para fazer essa conta."));
+      return present({...verified,context:null,verifiedUrls:[],reason:"shopify_live_subtotal",nextAction:"aguardar_cliente",
+        responseText:quoteSubtotal({...brief,units:scenario.units},cents)+
+          ((variant.sellableOnlineQuantity??0)<scenario.units?" Ainda preciso confirmar essa quantidade em estoque.":"")});
+    }
+    if (collar && compatiblePrevious?.productId) {
+      return present(readCollar(await lookup({ productId:compatiblePrevious.productId }), compatiblePrevious));
+    }
+    if (dimension && compatiblePrevious?.productId) {
+      const fresh = await lookup({ productId:compatiblePrevious.productId });
+      return present(readProductDimension(fresh, compatiblePrevious, dimension));
+    }
+    if (inquiry && compatiblePrevious?.productId && !compatiblePrevious.pendingProducts) {
+      const fresh = await lookup({ productId:compatiblePrevious.productId });
+      return present(checkAlternateSize(fresh, compatiblePrevious, inquiry, /pre[çc]o|valor/i.test(input.inboundText)));
+    }
+    if (checkListSize && compatiblePrevious?.pendingProducts && input.requestedSize) {
+      const fresh = await lookup(compatiblePrevious.searchQuery ? {query:compatiblePrevious.searchQuery} : {browse:true});
+      const list = guidedOptions(fresh, input.inboundText, input.requestedSize, {
+        ...compatiblePrevious, brief:{ size:input.requestedSize, ceilingCents:null, units:1, avoidPolo:false, deliveryPending:false },
+      });
+      if (list?.verifiedInventory) return present(list);
+      return present({ ...catalogTurnFallback("size_inquiry","Não consegui confirmar o tamanho " + input.requestedSize +
+        " em todos esses modelos. Qual você quer que eu confira primeiro?"),context:compatiblePrevious });
+    }
     let catalog = await lookup({
-      ...(websiteRequested ? { query: "camisa" } : browse ? { browse: true } : followup.productId ? { productId: followup.productId } : query ? { query } : { productId: compatiblePrevious!.productId }) });
+      ...(websiteRequested || browse ? { browse: true } : followup.productId ? { productId: followup.productId } : query ? { query } : { productId: compatiblePrevious!.productId }) });
     if (websiteRequested) return present(resolveStoreWebsite(catalog, compatiblePrevious));
+    // A planner may omit an audience word from its search. The customer's
+    // current explicit requirement still filters every returned candidate.
+    catalog = { ...catalog, products: catalog.products.filter(product => matchesCatalogAudience(product, input.inboundText)) };
+    if (guided && /\bcamisas?\b/i.test(input.inboundText)) {
+      catalog = {...catalog,products:catalog.products.filter(p=>
+        /\bcamisas?\b/i.test(p.name) || p.tagsComplete && p.tags?.some(tag=>/^camisas?$/i.test(tag)))};
+    }
+    if ((browse || guided) && !photoRequested && !purchaseLinkRequested) {
+      const options = guidedOptions(catalog, input.inboundText, input.requestedSize, comparing ? compatiblePrevious : null);
+      const minimum = options?.context?.lowestPriceId;
+      if (options && comparing && priceIntent === "choose" && minimum &&
+        (!compatiblePrevious?.lowestPriceId || compatiblePrevious.lowestPriceId === minimum)) {
+        recommended = compatiblePrevious?.pendingProducts?.find(item => item.id === minimum);
+        if (!recommended) return present(options);
+        catalog = { ...catalog, products: catalog.products.filter(p => p.id === minimum), productsComplete: true };
+        if (catalog.products.length !== 1) return unavailable();
+        followup = { productId: minimum };
+        purchaseLinkRequested = /\blink\b/i.test(input.inboundText) && !declinesLink(input.inboundText);
+      } else if (options) return present(options);
+      else if (comparing) return unavailable();
+    }
     let aliasResolution: CommerceConversationContext["aliasResolution"] | undefined;
-    if (!followup.productId && query && catalog.productsComplete && !catalog.products.length && provider.lookupCatalogAliases) {
+    if (!browse && !followup.productId && query && catalog.productsComplete && !catalog.products.length && provider.lookupCatalogAliases) {
       const search = merchantAliasSearch(input.inboundText);
       if (search.aliases.length) {
         const lease = shopifyConnectionLease(connection.id, data);
@@ -148,7 +251,48 @@ export async function lookupConversationCatalog(input: {
     const oldRequest = /\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/i.test(input.inboundText)
       ? (compatiblePrevious?.requestedText || "").replace(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/gi, "") : compatiblePrevious?.requestedText || "";
     const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : requestText;
-    const turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection, purchaseLinkRequested, requestedSize: input.requestedSize });
+    const brief = followup.productId ? compatiblePrevious?.brief : null;
+    const size = selectionIntent?.kind === "size" ? selectionIntent.value : input.requestedSize || brief?.size;
+    if (correctingLink && compatiblePrevious && catalog.products.length === 1) {
+      const prior = resolveCatalogConversation({ catalog, inboundText: "", previous: compatiblePrevious, purchaseLinkRequested: true });
+      const url = prior.verifiedUrls?.[0];
+      if (url && lastReply.text.split(/\s+/).includes(url)) purchaseLinkRequested = true;
+    }
+    // An explicit acceptance plus link request can share a turn. Resolve the
+    // new selection first, then run the existing same-variant link checks.
+    const combined = Boolean(recommended && purchaseLinkRequested);
+    let turn = resolveCatalogConversation({ catalog, inboundText: effectiveText, previous: revisedSelection,
+      purchaseLinkRequested: purchaseLinkRequested && !combined, requestedSize: size });
+    if (combined && recommended && turn.context?.productId === recommended.id && turn.variantId && turn.status === "in_stock") {
+      const linked = resolveCatalogConversation({ catalog, inboundText: "", previous: turn.context, purchaseLinkRequested: true });
+      if (linked.variantId === turn.variantId && linked.verifiedUrls?.length) turn = linked;
+    }
+    if (brief && turn.context?.productId && turn.context.productId === followup.productId) {
+      const delivery = /\b(?:entrega|chega|recebo)\b/i.test(input.inboundText);
+      const next = { ...brief, size: size || brief.size, units: requestedUnits(input.inboundText) || brief.units,
+        ceilingCents: buyerCeiling(input.inboundText) ?? brief.ceilingCents, deliveryPending: delivery || brief.deliveryPending };
+      const shownOptions = compatiblePrevious?.pendingProducts || compatiblePrevious?.shownOptions;
+      turn.context = { ...turn.context, brief: next, ...(shownOptions ? { shownOptions } : {}) };
+      const variant = catalog.products.find(p => p.id === followup.productId)?.variants.find(v => v.id === turn.variantId);
+      const cents = catalog.currency === "BRL" && variant && itemCents(variant.price);
+      if (turn.status === "in_stock" && cents && variant && !photoRequested) {
+        if (next.units > 1 || next.ceilingCents && cents > next.ceilingCents) {
+          turn.verifiedUrls = [];
+          turn.context.awaitingPurchaseLink = false;
+          turn.reason = "shopify_live_subtotal";
+          turn.responseText = turn.context.productName + " (" + next.size + "). " + quoteSubtotal(next, cents) +
+            ((variant.sellableOnlineQuantity ?? 0) < next.units ? " Ainda preciso confirmar essa quantidade em estoque." : "");
+        } else if (delivery) {
+          turn.context.awaitingPurchaseLink = false;
+          turn.responseText = "Você está vendo " + turn.context.productName + " no tamanho " + next.size + ". Ainda não consigo confirmar a data de entrega por aqui.";
+        } else if (turn.verifiedUrls?.length) {
+          const price = (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+          turn.responseText = (correctingLink ? "Corrigi para " + next.size + ". Use este link no lugar do anterior.\n" : "") +
+            turn.context.productName + " · " + next.size + " · " + price + "\n" + turn.verifiedUrls[0] +
+            (next.deliveryPending ? "\nO prazo de entrega ainda precisa ser conferido." : "");
+        }
+      }
+    }
     if (photoRequested && turn.context?.productId && !turn.context.pendingProducts) {
       const productId = turn.context.productId;
       const photoInput = { connection: connectionConfigFromDoc(connection.id, data), credentials: readCommerceCredentials(data.apiCredentials), productId };
@@ -198,12 +342,24 @@ export async function lookupConversationCatalog(input: {
         }
       });
     }
+    // A repeat price check should not pitch the same checkout again.
+    if (exclusiveTest && compatiblePrevious?.productId && turn.context?.productId===compatiblePrevious.productId &&
+        !photoRequested && !purchaseLinkRequested && turn.reason==="shopify_live_in_stock" && turn.verifiedPrice &&
+        turn.variantId && catalog.currency==="BRL" && !/\b(?:entrega|chega|recebo)\b/i.test(input.inboundText)) {
+      const variant=catalog.products.find(p=>p.id===compatiblePrevious.productId)?.variants.find(v=>v.id===turn.variantId);
+      const cents=variant && itemCents(variant.price);
+      if (cents && variant) {
+        const details=variant.options.filter(o=>o.value!=="Default Title").map(o=>o.value).join(", ");
+        turn.responseText=productDisplayName(turn.context.productName)+(details?" ("+details+")":"")+" está disponível por "+
+          (cents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"})+".";
+      }
+    }
     if (turn.context && aliasResolution) turn.context.aliasResolution = aliasResolution;
     if (turn.context && query) turn.context.searchQuery = query;
     if (aliasResolution && !catalog.products.length) return present({ ...turn, decision: "ask_more",
       status: "alias_unresolved", reason: "shopify_live_alias_unresolved", verifiedPrice: false, verifiedInventory: false,
       needsInterpretation: Boolean(input.allowSemanticRetry && !input.finalAttempt),
-      responseText: "Ainda não localizei essa referência na loja. Pode descrever o modelo que você procura?" });
+      responseText: "A consulta não encontrou uma opção compatível com o seu pedido no catálogo agora. Quer que a equipe confira outras possibilidades?" });
     if (!catalog.productsComplete && !catalog.products.length) return present(catalogRecoveryTurn(turn, "search_incomplete", query));
     if (catalog.productsComplete && !catalog.products.length && input.allowSemanticRetry && !input.finalAttempt) return { ...turn, needsInterpretation: true };
     if (turn.alternateSizes?.length) return present(turn);
@@ -217,6 +373,7 @@ export async function lookupConversationCatalog(input: {
       const originalProduct = turn.context?.productId;
       const alternativeText = [effectiveText, ...Object.values(turn.context?.selection || {})].join(" ");
       alternatives.products = alternatives.products.filter((product) => {
+        if (!matchesCatalogAudience(product, input.inboundText)) return false;
         if (product.id === originalProduct || product.status !== "ACTIVE" || !product.onlineStoreUrl || !product.variantsComplete) return false;
         const candidate = resolveCatalogConversation({ catalog: { ...alternatives, products: [product], productsComplete: true }, inboundText: alternativeText });
         // A stated size needs a verified available variant; no size means models
@@ -275,7 +432,7 @@ export async function saveConversationCatalogInterest(input: {
     if (!sameLead || !input.allowCrmWrite || !leadRef) return;
     const interest = { ...boundContext, variantId: input.turn.variantId, source: "shopify_live",
       chatId: input.chatId, messageId: input.messageId, status: input.turn.status };
-    // References only: no catalog, prices or quantities stored, no stage/revenue mutation.
+    // Buyer preferences and references only, no inventory snapshot or revenue mutation.
     transaction.set(leadRef, { commerceInterest: interest }, { merge: true });
     transaction.set(leadRef.collection("events").doc(eventId), {
       type: "commerce_product_interest", title: "Interesse em produto da loja",

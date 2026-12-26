@@ -1,3 +1,4 @@
+import {hasCurrentInboundEnrichment,inboundSourceProof} from "../../lib/server/ai/inbound-enrichment-source.ts";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -5,14 +6,20 @@ import dns from "node:dns/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { developmentCorpus, corpusCaseHash, DEVELOPMENT_HANDLER_CASE_IDS } from "./corpus.mts";
 import { callMissionEvaluationModel } from "./paid-model-call.mts";
+import { SERVICE_MODELS, type ServiceProfile } from "../../lib/ai-service-pilot.ts";
 import { EVALUATION_CANDIDATE } from "./budget.mts";
 import { runColdHandlerTurn } from "./cold-handler-turn.mts";
+import {fixtureAudio, paidFixtureTranscription} from "./voice-evaluation.mts";
+import { fixtureShopifySearch } from "../../tests/fixtures/shopify-search-fixture.mts";
 
 export const SUPPORTED_CORPUS_HANDLER_CASES = DEVELOPMENT_HANDLER_CASE_IDS;
 
 /** Run in a dedicated process: this diagnostic temporarily replaces env/fetch. */
-export async function collectHandlerBaseline(config: { shopify?: boolean; corpusCaseId?: string; paidModel?: boolean; humanTakeover?: boolean; modelLedConversation?: boolean; conversationPrelude?: string[]; invalidInitialCatalogPlan?: boolean;
-  catalogScenario?: { id: string; inputs: string[]; productNames: string[]; ageBeforeTurn?: Record<number, number>; modelFailureAt?: number[] } } = {}) {
+export async function collectHandlerBaseline(config: { shopify?: boolean; corpusCaseId?: string; paidModel?: boolean; serviceProfile?:ServiceProfile; humanTakeover?: boolean; modelLedConversation?: boolean; conversationPrelude?: string[]; invalidInitialCatalogPlan?: boolean;
+  audioFixtures?: Record<number,string>; progress?: (row: Record<string,unknown>)=>void;
+  catalogScenario?: { id: string; inputs: string[]; productNames: string[]; productTags?: string[][]; productPrices?: string[];
+    store?: { name:string; summary:string; audience:string; tags:string[]; singleVariant?:boolean }; productUrls?: string[]; configuredSales?: boolean; mockPlans?: Record<string, Record<string, unknown>>; ageBeforeTurn?: Record<number, number>; modelFailureAt?: number[] } } = {}) {
+  if (config.paidModel && config.catalogScenario?.mockPlans) throw new Error("Planos simulados são exclusivos do teste local.");
   if (config.paidModel && config.catalogScenario?.modelFailureAt?.length) throw new Error("Falha artificial de modelo não pertence ao lote pago.");
   const requestedCase = config.corpusCaseId ? developmentCorpus().find(item => item.scenario.id === config.corpusCaseId) : null;
   if (config.corpusCaseId && (!requestedCase || !(SUPPORTED_CORPUS_HANDLER_CASES as readonly string[]).includes(config.corpusCaseId))) {
@@ -30,8 +37,12 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     GCLOUD_PROJECT: projectId, FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "",
     GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "synthetic-no-billing-key", ANTHROPIC_API_KEY: "",
     GEMINI_API_KEY: "", GOOGLE_API_KEY: "", MISTRAL_API_KEY: "" });
-  const prefix = `qa_rebuild_handler_${Date.now()}_${randomUUID().slice(0, 8)}`, tenantId = `${prefix}_a`, foreignTenantId = `${prefix}_b`;
-  const modelRequests: Array<{ messages: Array<{ role: string; content: string }>; responseText: string; result?: Record<string, unknown> }> = [];
+  const prefix = `qa_rebuild_handler_${config.audioFixtures && process.env.CYPRIAN_VOICE_DEC26==="long-voice-eval"?"voice26_":""}${Date.now()}_${randomUUID().slice(0, 8)}`, tenantId = `${prefix}_a`, foreignTenantId = `${prefix}_b`;
+  process.env.CYPRIAN_SERVICE_PILOT = config.serviceProfile && config.catalogScenario ? JSON.stringify({
+    profile:config.serviceProfile,tenantId,chatId:prefix+"_catalog_"+config.catalogScenario.id,
+  }) : "";
+  let lastDeliveryMs = 0;
+  const modelRequests: Array<{ messages: Array<{ role: string; content: string }>; responseText: string; elapsedMs?: number; promptTokens?: number; completionTokens?: number; result?: Record<string, unknown> }> = [];
   const delivered: Array<{ text: string; recipient: string }> = [];
   const purchaseConfirmations: Array<{ recipient: string; templateName: string; params: unknown[] }> = [];
   const blockedNetwork: string[] = [];
@@ -46,11 +57,22 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
   const originalLookup = dns.lookup;
   let pendingResponse = "Resposta ficticia de teste";
   let activeCorpusInboundText = "";
+  let audioName = "";
+  const audioReceipts: Awaited<ReturnType<typeof paidFixtureTranscription>>[] = [];
   let paidModelCalls = 0, paidAttemptIndex = 0, paidCallFailed = false;
   const paidReceipts: Array<Awaited<ReturnType<typeof callMissionEvaluationModel>>["receipt"]> = [];
   const paidErrors: string[] = [];
   globalThis.fetch = async (url, options) => {
     const target = new URL(typeof url === "string" ? url : url instanceof URL ? url.href : url.url);
+    if(target.href === "https://api.openai.com/v1/audio/transcriptions" && audioName && !paidCallFailed && config.paidModel &&
+       config.serviceProfile==="mini" && config.corpusCaseId==="shop-product-direct-link" && config.catalogScenario) {
+      try{
+        const receipt=await paidFixtureTranscription(audioName,prefix+".speech."+audioReceipts.length,originalFetch,originalEnv.OPENAI_API_KEY!,options?.body);
+        audioReceipts.push(receipt);
+        audioName="";
+        return Response.json({text:receipt.text});
+      }catch(error){paidCallFailed=true;paidErrors.push(error instanceof Error?error.message:"stt_error");throw error;}
+    }
     // No pass-through at all: Firebase uses the explicitly local gRPC emulator.
     if (target.origin === "https://api.openai.com" && target.pathname === "/v1/chat/completions") {
       const body = JSON.parse(String(options?.body));
@@ -60,9 +82,14 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
         const requestRecord: typeof modelRequests[number] = { messages: body.messages, responseText: "" };
         modelRequests.push(requestRecord);
         try {
-          const paid = await callMissionEvaluationModel({ callId: `${prefix}.model.${++paidAttemptIndex}`, caseId: requestedCase.scenario.id,
-            caseHash: corpusCaseHash(requestedCase), syntheticData: true, messages: body.messages, modelLedConversation: config.modelLedConversation }, originalEnv.OPENAI_API_KEY!,
+          const started = Date.now();
+          if (config.serviceProfile && (body.model !== SERVICE_MODELS[config.serviceProfile].model || body.response_format?.json_schema?.name !== "service_turn_v2")) throw Error("Fluxo diferente do piloto, sem envio");
+          const paid = await callMissionEvaluationModel({ callId: `${prefix}.${config.serviceProfile || "model"}.${++paidAttemptIndex}`, caseId: requestedCase.scenario.id,
+            caseHash: corpusCaseHash(requestedCase), syntheticData: true, messages: body.messages, serviceProfile:config.serviceProfile, modelLedConversation: config.modelLedConversation }, originalEnv.OPENAI_API_KEY!,
           async (paidUrl, paidOptions) => { paidModelCalls++; return originalFetch(paidUrl, paidOptions); });
+          requestRecord.elapsedMs = Date.now() - started;
+          requestRecord.promptTokens = paid.receipt.promptTokens;
+          requestRecord.completionTokens = paid.receipt.completionTokens;
           paidReceipts.push(paid.receipt);
           const raw = paid.data.choices?.[0]?.message?.content || "";
           try { requestRecord.result = JSON.parse(raw); requestRecord.responseText = String(requestRecord.result?.responseText || ""); } catch { requestRecord.responseText = raw; }
@@ -88,6 +115,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
         memorySummary: requestedCase ? "" : "Compra Aurora preta; tamanho corrigido para GG.",
         ...(invalidPlan ? { catalogContinuation: { action: "continue_selection", evidence: lastText, confidence: 0.99 } } : syntheticSearch),
         ...(fragmented || config.invalidInitialCatalogPlan ? { messageIntent: "catalog_request" } : {}),
+        ...config.catalogScenario?.mockPlans?.[lastText],
       }) } }], usage: { prompt_tokens: 100, completion_tokens: 30, total_tokens: 130 } });
     }
     if (target.origin === "https://graph.facebook.com" && /\/qa-rebuild-number\/messages$/.test(target.pathname)) {
@@ -98,6 +126,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
         return Response.json({ messages: [{ id: `wamid.synthetic-purchase-confirmation-${purchaseConfirmations.length}` }] });
       }
       if (body.type !== "text") throw new Error("Diagnostico textual nao permite outra midia/template.");
+      lastDeliveryMs = Date.now();
       delivered.push({ text: body.text.body, recipient: body.to });
       return Response.json({ messages: [{ id: `wamid.synthetic-handler-${delivered.length}` }] });
     }
@@ -115,15 +144,13 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
           selectedOptions: [{ name: "Tamanho", value: size }], availableForSale: true,
           inventoryQuantity: 3, sellableOnlineQuantity: 3, inventoryPolicy: "DENY",
         })) } };
-      const terms = [...String(body.variables?.query || "").matchAll(/title:([\p{L}\p{N}/-]+)\*/gu)].map(match => match[1].toLowerCase());
       const candidates = config.catalogScenario ? config.catalogScenario.productNames.map((title, index) => ({ ...product,
-        id: `gid://shopify/Product/${901 + index}`, title, variants: { ...product.variants,
-          nodes: product.variants.nodes.map(variant => ({ ...variant, id: `gid://shopify/ProductVariant/${Number(variant.id.split('/').at(-1)) + index * 100}` })) } })) : [product];
-      const matches = candidates.filter(candidate => {
-        const fold = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-        const titleWords = fold(candidate.title).split(/\s+/);
-        return body.variables?.query === "status:active" || terms.length > 0 && terms.every(term => titleWords.some(word => word.startsWith(fold(term))));
-      });
+        onlineStoreUrl: config.catalogScenario?.productUrls?.[index] ?? product.onlineStoreUrl,
+        id: `gid://shopify/Product/${901 + index}`, title, tags: config.catalogScenario?.productTags?.[index] || [], variants: { ...product.variants,
+          nodes: (config.catalogScenario?.store?.singleVariant ? [{ ...product.variants.nodes[0], title: "Default Title",
+            selectedOptions: [{ name:"Title", value:"Default Title" }] }] : product.variants.nodes).map(variant => ({ ...variant, price: config.catalogScenario?.productPrices?.[index] ?? variant.price,
+            id: "gid://shopify/ProductVariant/" + (Number(variant.id.split("/").at(-1)) + index * 100) })) } })) : [product];
+      const matches = candidates.filter(candidate => body.variables?.id || fixtureShopifySearch(String(body.variables?.query || ""), candidate));
       const selectedProduct = candidates.find(candidate => candidate.id === body.variables?.id);
       // Fixture conditions are not exposure: an unmatched query returns no
       // product, even though a price/publication condition exists in the store.
@@ -136,9 +163,10 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     blockedNetwork.push(`${target.origin}${target.pathname}`);
     throw new Error("Rede bloqueada pelo diagnostico isolado");
   };
-  const criticalFiles = ["lib/ai-model-led-conversation.ts", "lib/ai-voice-policy.ts", "lib/shopify-live-catalog.ts", "lib/server/ai/conversation-policy.ts", "lib/server/ai/buyer-budget-recall.ts", "lib/server/crm/conversation-facts.ts", "lib/server/ai/text-delivery.ts", "lib/server/ai/customer-content.ts", "lib/server/ai/multimodal.ts", "lib/server/ai/voice.ts", "lib/server/ai/conversation-context.ts", "lib/server/ai/inbound-enrichment-source.ts", "lib/server/ai/response-composer.ts", "lib/server/ai/agent.ts", "lib/server/ai/router.ts", "lib/server/ai/knowledge-context.ts", "lib/server/chat-outbound.ts",
+  const criticalFiles = ["lib/ai-service-pilot.ts", "lib/server/ai/service-agent.ts", "lib/server/ai/model-led-prompt.ts", "lib/ai-model-led-conversation.ts", "lib/ai-voice-policy.ts", "lib/shopify-live-catalog.ts", "lib/server/ai/conversation-policy.ts", "lib/server/ai/buyer-budget-recall.ts", "lib/server/crm/conversation-facts.ts", "lib/server/ai/text-delivery.ts", "lib/server/ai/customer-content.ts", "lib/server/ai/multimodal.ts", "lib/server/ai/voice.ts", "lib/server/ai/conversation-context.ts", "lib/server/ai/inbound-enrichment-source.ts", "lib/server/ai/response-composer.ts", "lib/server/ai/agent.ts", "lib/server/ai/router.ts", "lib/server/ai/knowledge-context.ts", "lib/server/chat-outbound.ts",
     "lib/server/commerce/conversation-catalog.ts", "lib/server/commerce/providers/shopify.ts", "lib/shopify-conversation-catalog.ts"];
-  criticalFiles.push("lib/server/ai/model-led-prompt.ts");
+  criticalFiles.push("lib/server/ai/voice-context.ts","lib/server/ai/service-evidence.ts");
+  criticalFiles.push("lib/catalog-product-audience.ts", "lib/catalog-merchant-alias.ts", "lib/catalog-discovery.ts");
   criticalFiles.push("lib/server/ai/historical-evidence.ts", "lib/server/ai/conversation-history.ts", "lib/server/ai/outbound-conversation-context.ts",
     "lib/server/crm/conversation-commercial-context.ts", "lib/server/ai/catalog-media-outbox.ts", "lib/server/ai/catalog-media-delivery.ts", "lib/server/ai/catalog-photo-format.ts",
     "lib/server/ai/knowledge-media-outbox.ts", "lib/shopify-variant-media.ts", "lib/shopify-conversation-catalog.ts",
@@ -155,11 +183,20 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     const { getConversationTurnDocId } = await import("../../lib/server/ai/turn-coordinator.ts");
     const { enqueueConversationCommercialObservation, processConversationCommercialObservationJobs } = await import("../../lib/server/crm/conversation-observation-queue.ts");
     const channelId = `${prefix}_channel`, chatId = `${prefix}_chat`, leadId = `${prefix}_lead`;
-    await adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, name: "Loja Aurora ficticia", businessProfileId: "ecommerce",
-      ai: { enabled: true, conversationEngine: config.modelLedConversation ? "model_led_v1" : "legacy", assistantRole: "sales", agentName: "Assistente Aurora", businessSummary: "Loja Shopify de roupas Aurora. Estoque e preco somente pela loja conectada.",
+    const store = config.catalogScenario?.store;
+    await adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, name: store?.name ?? "Loja Aurora ficticia", businessProfileId: "ecommerce",
+      ai: { enabled: true, conversationEngine: config.modelLedConversation ? "model_led_v1" : "legacy", assistantRole: "sales", agentName: store?.name ?? "Assistente Aurora", businessSummary: store?.summary ?? "Loja Shopify de roupas Aurora. Estoque e preco somente pela loja conectada.",
         objective: "Ajudar com produtos e politica da loja sem impor reuniao.", voiceReplyEnabled: false, handoffNotifyEnabled: false,
+        ...(config.catalogScenario?.configuredSales ? {
+          commercialBrain: { idealCustomer:store?.audience ?? "Compradores de roupas e presentes", proposalStyle:"Somente produtos conferidos na loja" },
+          mandatoryQuestions:store?.singleVariant ? [] : ["Tamanho quando necessário"], escalationTopics:["Reembolso", "Atendimento humano"],
+        } : {}),
         operatingProfile: { autonomyMode: "hybrid", responseStyle: "concise", preferredProviders: ["openai"], monthlyBudgetUsd: 0, monthlyUsageCap: 0,
           ...(config.paidModel ? { conversationModelOverride: EVALUATION_CANDIDATE.model } : {}) } } });
+    if (config.catalogScenario?.configuredSales) await adminDb.collection("kb_docs").doc(prefix + "_catalog").set({
+      tenantId, type:"catalog", status:"active", useInAi:true, title:store?.name ?? "Roupas e presentes", category:"produtos",
+      content:store?.summary ?? "Loja de roupas. Consulte tamanhos e disponibilidade na Shopify.", tags:store?.tags ?? ["camisa","roupa","presente"],
+    });
     await adminDb.collection("tenant_channels").doc(channelId).set({ tenantId, type: "whatsapp", provider: "meta_whatsapp", status: "active",
       channelScope: "shared", phoneNumberId: "qa-rebuild-number", accessToken: "synthetic-never-real" });
     await adminDb.collection("leads").doc(leadId).set({ tenantId, nome: "Comprador ficticio", pipelineStage: "captado" });
@@ -255,6 +292,8 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
           contactPhone: scenario.id === "purchase-link" ? purchaseBuyerPhone : "5511000000088", lastClientMessageAt: new Date() });
         await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, catalogChatId)).set({ tenantId, chatId: catalogChatId, aiEnabled: true });
         for (const [index, text] of scenario.inputs.entries()) {
+          if(config.audioFixtures && paidCallFailed) throw Error("Lote interrompido: "+paidErrors[0]);
+          audioName=config.audioFixtures?.[index] || "";
           failSyntheticModel = config.catalogScenario?.modelFailureAt?.includes(index) === true;
           activeCorpusInboundText = requestedCase ? text : "";
           const changesPrice = scenario.id === "purchase-link" || config.corpusCaseId === "shop-price-changed-before-link";
@@ -262,17 +301,39 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
           failCatalog = scenario.id === "lookup-failure" && index === 2;
           const messageId = `${prefix}_catalog_${scenario.id}_${index}`, lookupBefore = catalogRequests.length, deliveryBefore = delivered.length, modelBefore = modelRequests.length;
           await adminDb.collection("messages").doc(messageId).set({ tenantId, chatId: catalogChatId, leadId: catalogLeadId,
-            sender: "client", type: "text", text, createdAt: new Date() });
+            sender: "client", ...(audioName ? {type:"audio",text:"",mediaUrl:fixtureAudio(audioName)} : {type:"text",text}), createdAt: new Date() });
           // The first three fragments never own a reply, as with a real settled
           // queue. They remain durable sources for the last message's handler.
           if (config.corpusCaseId === "shop-fragmented-selection" && index < scenario.inputs.length - 1) continue;
           await adminDb.collection("ai_conversation_turns").doc(getConversationTurnDocId(tenantId, catalogChatId)).set({ tenantId, chatId: catalogChatId, latestMessageId: messageId });
           pendingResponse = "Nao tenho uma consulta confirmada para afirmar disponibilidade.";
           const ageDays = config.catalogScenario?.ageBeforeTurn?.[index];
+          let agedDays = 0;
           if (ageDays) {
+            if (config.audioFixtures && prefix.startsWith("qa_rebuild_handler_voice26_")) {
+              // Simulate the gap on the actual business timestamps seen by the
+              // history reader, keeping document generations and order intact.
+              const messages=await adminDb.collection("messages").where("tenantId","==",tenantId).where("chatId","==",catalogChatId).get();
+              const batch=adminDb.batch();
+              for(const doc of messages.docs) if(doc.id!==messageId){
+                const original=doc.data();
+                const createdAt=original.createdAt.constructor.fromMillis(original.createdAt.toMillis()-ageDays*86_400_000);
+                // Only this emulator's original, already validated fixture may
+                // be regenerated with a simulated timestamp. A stale proof fails QA.
+                const audio=original.type==="audio" && original.sender==="client";
+                if(audio && (!doc.id.startsWith(prefix+"_catalog_") || !hasCurrentInboundEnrichment(original,doc.createTime)))
+                  throw Error("Invalid source before aging fixture");
+                batch.update(doc.ref,{createdAt,...(audio?{aiMediaSourceProof:inboundSourceProof({...original,createdAt},doc.createTime)}:{})});
+              }
+              await batch.commit();
+              agedDays=ageDays;
+            }
             const ref = adminDb.collection("chats").doc(catalogChatId), saved = (await ref.get()).data()?.commerceConversationContext;
-            if (!saved) throw new Error("Missing fictitious context before pause test");
-            await ref.update({ commerceConversationContext: { ...saved, updatedAt: new Date(Date.now() - ageDays * 86_400_000).toISOString() } });
+            if (!saved && !config.paidModel) throw new Error("Missing fictitious context before pause test");
+            if (saved) {
+              await ref.update({ commerceConversationContext: { ...saved, updatedAt: new Date(Date.now() - ageDays * 86_400_000).toISOString() } });
+              agedDays = ageDays;
+            }
           }
           if (config.humanTakeover && index === 1) {
             await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, catalogChatId)).set({ aiEnabled: false, humanOwnerUserId: "synthetic-seller" }, { merge: true });
@@ -317,17 +378,23 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
           }
           const cold = config.corpusCaseId === "shop-correction-and-restart"
             ? await runColdHandlerTurn({ tenantId, chatId: catalogChatId, messageId }, globalThis.fetch) : null;
+          lastDeliveryMs = 0;
           const turnStartedAt = Date.now();
           const result = cold !== null ? cold.result : await handleIncomingMessage({ tenantId, chatId: catalogChatId, messageId });
           const currentChat = (await adminDb.collection("chats").doc(catalogChatId).get()).data();
           const currentLead = (await adminDb.collection("leads").doc(catalogLeadId).get()).data();
-          catalogTurns.push({ caseId: scenario.id, index, inputText: text, result, requests: catalogRequests.slice(lookupBefore), delivered: delivered.slice(deliveryBefore),
+          catalogTurns.push({ caseId: scenario.id, index, inputText: text, result, agedDays, requests: catalogRequests.slice(lookupBefore), delivered: delivered.slice(deliveryBefore),
             worker: cold ? { pid: cold.workerPid, bootId: cold.bootId, execution: "fresh_process" as const } : null,
             modelRequests: modelRequests.slice(modelBefore),
-            elapsedMs: Date.now() - turnStartedAt,
+            elapsedMs: Date.now() - turnStartedAt, toDeliveryMs: lastDeliveryMs ? lastDeliveryMs - turnStartedAt : null,
             aiEnabled: (await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, catalogChatId)).get()).get("aiEnabled") ?? null,
             context: currentChat?.commerceConversationContext ?? null, interest: currentLead?.commerceInterest ?? null,
             stage: currentLead?.pipelineStage ?? null });
+          config.progress?.({index, text, toDeliveryMs:lastDeliveryMs?lastDeliveryMs-turnStartedAt:null, audio:config.audioFixtures?.[index] && audioReceipts.at(-1)?.name===config.audioFixtures[index]?audioReceipts.at(-1):null,ms:Date.now()-turnStartedAt,
+            output:delivered.slice(deliveryBefore).map(d=>d.text), model:modelRequests.slice(modelBefore).map(m=>({ms:m.elapsedMs,draft:m.responseText})),
+            gapDays:agedDays, historyScan:modelRequests.slice(modelBefore).map(m=>Number(m.messages.find(t=>t.content.startsWith("CONTEXTO_DO_ATENDIMENTO"))?.content.match(/"scannedTurns"\s*:\s*(\d+)/)?.[1]||0)),
+            reason:result.reason, stage:currentLead?.pipelineStage, interest:currentLead?.commerceInterest?.selection,
+            selection:currentChat?.commerceConversationContext?.selection,brief:currentChat?.commerceConversationContext?.brief,lookups:catalogRequests.length-lookupBefore,errors:paidErrors});
         }
         if (config.humanTakeover && humanTakeoverProbe) {
           const replayMessageId = `${prefix}_catalog_${scenario.id}_${scenario.inputs.length - 1}`;
@@ -453,7 +520,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     return { schemaVersion: "shopify-handler-baseline-v1", capturedAt: new Date().toISOString(), synthetic: true,
       boundary: config.paidModel ? "Real handler + partial paid model inference; Firestore, Shopify and channel are isolated fixtures. Not live Shopify, real delivery or final quality acceptance."
         : "Real handler + local Firestore; model and WhatsApp are intercepted fixtures. Not inference, webhook coverage, live Shopify or real channel delivery.",
-      paidModelCalls, paidReceipts, paidErrors, partialRealInferencePerformed: paidModelCalls > 0,
+      audioReceipts, paidModelCalls, paidReceipts, paidErrors, partialRealInferencePerformed: paidModelCalls > 0,
       externalEffectsExecuted: paidModelCalls > 0, externalBusinessEffectsExecuted: false, modelRequestsIntercepted: modelRequests.length,
       channelRequestsIntercepted: delivered.length, blockedNetwork, sourceHashes: beforeHashes,
       sourceUnchanged: criticalFiles.every(path => beforeHashes[path] === afterHashes[path]), turns,

@@ -55,6 +55,7 @@ function wordOverlapRatio(current: string, previous: string) {
 type QualityInput = {
   inboundText: string;
   outboundText: string;
+  blockedReasons?: readonly string[];
   plan: AltumPlannerDecision;
   runtimeState: AltumConversationRuntimeState | null;
 };
@@ -161,6 +162,10 @@ export function scoreAltumConversationQuality(input: QualityInput): AltumQuality
     notes.push("qualificacao_enxuta");
   }
 
+  if (input.blockedReasons?.length) {
+    score = Math.min(score, 0.49);
+    notes.push("Resposta corrigida por falta de comprovação ou restrição de atendimento.");
+  }
   score = Math.max(0, Math.min(0.99, Number(score.toFixed(3))));
   return { score, notes };
 }

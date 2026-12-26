@@ -1,5 +1,7 @@
+import { visibleKnowledge } from "@/lib/server/ai/knowledge-context";
 import { NextResponse } from "next/server";
 import { lookupConversationCatalog } from "@/lib/server/commerce/conversation-catalog";
+import { customerSourceCatalogSize } from "@/lib/server/ai/customer-content";
 import { catalogSearchProposal } from "@/lib/shopify-conversation-catalog";
 import { requireRequestUser, RouteAuthError } from "@/app/lib/server/route-auth";
 import {
@@ -18,8 +20,6 @@ import { assertTenantModule } from "@/lib/server/tenant-entitlements";
 import { runConversationAgent } from "@/lib/server/ai/router";
 import { compileTenantAiContext, deriveHandoffTopicsFromCommercialCriteria } from "@/lib/server/ai/tenant-context";
 import { normalizeAiConversationRollout } from "@/lib/ai-conversation-rollout";
-import { normalizeCommercialOffer } from "@/lib/commercial-offer";
-import { knowledgeFileExcerpt, readKnowledgeFileMetadata } from "@/lib/knowledge-file";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
 import { classifyConversationTurn, customerCallbackTiming } from "@/lib/server/ai/conversation-policy";
 import { readExplicitAppointmentPreference } from "@/lib/appointment-preference";
@@ -49,6 +49,7 @@ import {
   type AiEvaluationPreview,
 } from "@/lib/ai-evaluation";
 import {
+  fetchKbDocs,
   extractBusinessFields,
   hasVerifiedCommercialFactSource,
   mergeExtractedFieldsForCrm,
@@ -61,41 +62,6 @@ type PreviewMessage = {
   type?: string;
 };
 
-type PreviewKbDoc = {
-  id: string;
-  type: "faq" | "catalog" | "policy";
-  tags: string[];
-  content: string;
-  score: number;
-  useInAi?: boolean;
-  productName?: string | null;
-  productCategory?: string | null;
-  targetProfile?: string | null;
-  priceFrom?: number | null;
-  priceTo?: number | null;
-  currency?: string | null;
-  inventoryQuantity?: number | null;
-  availability?: "active" | "seasonal" | "paused";
-  availabilityConfigured?: boolean;
-  description?: string | null;
-  benefits?: string | null;
-  commonQuestions?: string | null;
-  objections?: string | null;
-  whenRecommend?: string | null;
-  whenNotRecommend?: string | null;
-  whenHuman?: string | null;
-  productSpecs?: string | null;
-  stockDelivery?: string | null;
-  warranty?: string | null;
-  serviceScope?: string | null;
-  duration?: string | null;
-  schedulingRules?: string | null;
-  deliverables?: string | null;
-  proofAndCases?: string | null;
-  demonstration?: string | null;
-  paymentConditions?: string | null;
-  supportAndSla?: string | null;
-};
 
 type Body = {
   commerceContext?: unknown;
@@ -259,16 +225,6 @@ function summarizeCommercialBrain(brain: ReturnType<typeof normalizeCommercialBr
     .slice(0, 1800);
 }
 
-function normalizeWords(value: string) {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((word) => word.length > 2);
-}
-
 function normalizeComparable(value: string) {
   return clean(value, 500)
     .normalize("NFD")
@@ -302,74 +258,6 @@ function cleanPreviewResponseForLead(value: string, inboundText: string) {
     return "Entendi. Voce respondeu sobre a oferta que recebeu. Posso te mostrar um exemplo e explicar em uma frase como isso ajudaria no seu caso?";
   }
   return "Entendi. Vou te direcionar de forma simples: me confirma qual resultado voce quer melhorar agora para eu indicar o melhor proximo passo?";
-}
-
-const SEMANTIC_KEYWORD_GROUPS = [
-  ["preco", "valor", "orcamento", "budget", "investimento"],
-  ["reuniao", "call", "agenda", "agendar", "meeting"],
-  ["lead", "demanda", "captacao", "captar", "trafego"],
-  ["venda", "conversao", "converter", "fechamento", "fechar"],
-  ["atendimento", "whatsapp", "suporte", "inbox"],
-  ["crm", "pipeline", "processo", "operacao"],
-  ["urgencia", "prazo", "rapido", "prioridade"],
-];
-
-function expandSemanticWords(words: string[]) {
-  const expanded = new Set(words);
-  for (const group of SEMANTIC_KEYWORD_GROUPS) {
-    const touchesGroup = group.some((token) => expanded.has(token));
-    if (!touchesGroup) continue;
-    for (const token of group) expanded.add(token);
-  }
-  return expanded;
-}
-
-function scoreKbDoc(input: {
-  inboundText: string;
-  messageWords: string[];
-  retrievalMode: "keyword" | "hybrid" | "semantic";
-  doc: { content: string; tags: string[]; type: string };
-}) {
-  const { inboundText, messageWords, retrievalMode, doc } = input;
-  if (!messageWords.length) return 0;
-
-  const docWords = new Set<string>([
-    ...normalizeWords(doc.content),
-    ...doc.tags.flatMap((tag) => normalizeWords(tag)),
-    ...normalizeWords(doc.type),
-  ]);
-  const normalizedInbound = normalizeComparable(inboundText);
-  const normalizedDoc = normalizeComparable(doc.content);
-
-  let lexicalHits = 0;
-  for (const word of messageWords) {
-    if (docWords.has(word)) lexicalHits += 1;
-  }
-
-  let semanticHits = 0;
-  const expandedWords = expandSemanticWords(messageWords);
-  for (const word of expandedWords) {
-    if (docWords.has(word)) semanticHits += 1;
-  }
-
-  let phraseHits = 0;
-  for (const tag of doc.tags) {
-    const normalizedTag = normalizeComparable(tag);
-    if (!normalizedTag) continue;
-    if (normalizedInbound.includes(normalizedTag)) phraseHits += 1;
-  }
-  if (normalizedInbound && normalizedDoc.includes(normalizedInbound)) phraseHits += 2;
-  const typeBoost = doc.type === "catalog" ? 0.35 : doc.type === "faq" ? 0.2 : 0.1;
-
-  if (retrievalMode === "semantic") {
-    return Number((semanticHits * 1.25 + phraseHits * 1.6 + lexicalHits * 0.7 + typeBoost).toFixed(4));
-  }
-
-  if (retrievalMode === "hybrid") {
-    return Number((lexicalHits * 1.05 + semanticHits * 0.75 + phraseHits * 1.25 + typeBoost).toFixed(4));
-  }
-
-  return Number((lexicalHits * 1.2 + phraseHits * 0.9 + typeBoost).toFixed(4));
 }
 
 function buildPreviewFallbackChoice(input: { inboundText: string; responseText?: string | null }) {
@@ -469,97 +357,24 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       ? requestedLearningFingerprint
       : null;
 
-    const kbSnap = await (await import("@/app/lib/server/firebase-admin")).adminDb
-      .collection("kb_docs")
-      .where("tenantId", "==", tenantId)
-      .limit(50)
-      .get();
+    const history = (effectiveBody.history || []).map((item, index) => ({
+      id: `preview_${index + 1}`,
+      sender: item.sender || "client",
+      text: clean(item.text, 900),
+      type: clean(item.type, 40) || "text",
+    }));
 
-    const messageWords = normalizeWords(inboundText);
-    const kbDocs: PreviewKbDoc[] = kbSnap.docs
-      .map((doc) => {
-        const data = doc.data() as Record<string, unknown>;
-        const typeRaw = String(data.type || "faq").toLowerCase();
-        const type: PreviewKbDoc["type"] = typeRaw === "catalog" ? "catalog" : typeRaw === "policy" ? "policy" : "faq";
-        const tags = Array.isArray(data.tags) ? data.tags.map((tag) => clean(tag, 80)).filter(Boolean) : [];
-        const isFile = type !== "catalog" && Boolean(readKnowledgeFileMetadata(data.knowledgeFile));
-        const content = isFile ? knowledgeFileExcerpt(clean(data.content, 8000), inboundText, 600) : clean(data.content, 600);
-        const commercialOffer = normalizeCommercialOffer(data);
-        const retrievalContent = type === "catalog"
-          ? clean(
-              [
-                content,
-                data.productName,
-                data.productCategory,
-                data.targetProfile,
-                data.description,
-                data.benefits,
-                data.commonQuestions,
-                data.objections,
-                data.whenRecommend,
-                data.whenNotRecommend,
-                data.whenHuman,
-                data.productSpecs,
-                data.stockDelivery,
-                data.warranty,
-                data.serviceScope,
-                data.duration,
-                data.schedulingRules,
-                data.deliverables,
-                data.proofAndCases,
-                data.demonstration,
-                data.paymentConditions,
-                data.supportAndSla,
-              ]
-                .filter(Boolean)
-                .join("\n"),
-              8000
-            )
-          : content;
-        return {
-          id: doc.id,
-          type,
-          tags,
-          content,
-          useInAi: data.useInAi !== false && !(isFile && data.archivedAt),
-          productName: clean(data.productName, 160) || null,
-          productCategory: clean(data.productCategory, 120) || null,
-          targetProfile: clean(data.targetProfile, 300) || null,
-          priceFrom: commercialOffer.priceFrom,
-          priceTo: commercialOffer.priceTo,
-          currency: commercialOffer.currency,
-          inventoryQuantity: commercialOffer.inventoryQuantity,
-          availability: commercialOffer.availability,
-          availabilityConfigured: commercialOffer.availabilityConfigured,
-          description: clean(data.description, 800) || null,
-          benefits: clean(data.benefits, 700) || null,
-          commonQuestions: clean(data.commonQuestions, 700) || null,
-          objections: clean(data.objections, 700) || null,
-          whenRecommend: clean(data.whenRecommend, 600) || null,
-          whenNotRecommend: clean(data.whenNotRecommend, 600) || null,
-          whenHuman: clean(data.whenHuman, 600) || null,
-          productSpecs: clean(data.productSpecs, 700) || null,
-          stockDelivery: clean(data.stockDelivery, 700) || null,
-          warranty: clean(data.warranty, 600) || null,
-          serviceScope: clean(data.serviceScope, 700) || null,
-          duration: clean(data.duration, 300) || null,
-          schedulingRules: clean(data.schedulingRules, 600) || null,
-          deliverables: clean(data.deliverables, 700) || null,
-          proofAndCases: clean(data.proofAndCases, 700) || null,
-          demonstration: clean(data.demonstration, 600) || null,
-          paymentConditions: clean(data.paymentConditions, 600) || null,
-          supportAndSla: clean(data.supportAndSla, 600) || null,
-          score: scoreKbDoc({
-            inboundText,
-            messageWords,
-            retrievalMode: runtimePolicy.retrievalMode,
-            doc: { content: retrievalContent, tags, type },
-          }),
-        };
-      })
-      .filter((item) => item.content && item.useInAi !== false && item.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8);
+    const currentMessage = {
+      id: "preview_current",
+      sender: "client" as const,
+      text: inboundText,
+      type: clean(effectiveBody.messageType, 40) || "text",
+    };
+    const conversation = [...history, currentMessage];
+    const trustedAudioText = currentMessage.type === "audio";
+    const turn = classifyConversationTurn(inboundText, currentMessage.type, trustedAudioText);
+    const knowledge = await fetchKbDocs(tenantId, inboundText, runtimePolicy.retrievalMode, currentMessage.type === "image", turn);
+    const kbDocs = knowledge.docs;
     const tenantContextConfigured = Boolean(
       clean(ai.businessSummary, 2000) ||
       blueprintBusinessSummary ||
@@ -605,31 +420,16 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       guardrails: previewGuardrails,
       mandatoryQuestions: previewMandatoryQuestions,
       escalationTopics: previewEscalationTopics,
-      hasVerifiedOffers: kbDocs.some((doc) => doc.type === "catalog"),
+      hasVerifiedOffers: knowledge.hasConfiguredOffer,
     });
     const previewSpecialistExecution = compileAiSpecialistExecutionContract({
       supervisor: previewSupervisorDecision,
       roleContract: tenantContext.roleContract,
+      hasOfferEvidence: visibleKnowledge(kbDocs).some(doc => doc.type === "catalog"),
       autonomyMode: operatingProfile.autonomyMode,
       tenantContextConfigured,
     });
 
-    const history = (effectiveBody.history || []).map((item, index) => ({
-      id: `preview_${index + 1}`,
-      sender: item.sender || "client",
-      text: clean(item.text, 900),
-      type: clean(item.type, 40) || "text",
-    }));
-
-    const currentMessage = {
-      id: "preview_current",
-      sender: "client" as const,
-      text: inboundText,
-      type: clean(effectiveBody.messageType, 40) || "text",
-    };
-    const conversation = [...history, currentMessage];
-    const trustedAudioText = currentMessage.type === "audio";
-    const turn = classifyConversationTurn(inboundText, currentMessage.type, trustedAudioText);
     const customerSetsTiming = turn.kind === "decision_pause" || turn.kind === "customer_callback";
     const callbackTiming = turn.kind === "customer_callback" ? customerCallbackTiming(inboundText) : null;
     const customerCallbackAt = callbackTiming
@@ -637,7 +437,8 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       : null;
 
     const inferenceStartedAt = Date.now();
-    let liveCatalogTurn = customerSetsTiming ? null : await lookupConversationCatalog({
+    const modelLed = ai.conversationEngine === "model_led_v1" && runtimePolicy.primaryProvider !== "altum_rules";
+    let liveCatalogTurn = customerSetsTiming || modelLed ? null : await lookupConversationCatalog({
       tenantId, inboundText, context: effectiveBody.commerceContext, preview: true,
       hasReplied: history.some((item) => item.sender === "agent"),
       allowSemanticRetry: runtimePolicy.primaryProvider !== "altum_rules",
@@ -650,6 +451,8 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
             {
               tenantId,
               chatId: "preview_chat",
+              modelLedConversation: modelLed,
+              inboundMessageId: currentMessage.id,
               inboundText,
               channel: effectiveBody.channel || "whatsapp",
               agentName: clean(ai.agentName, 80) || `Agente ${clean(settings?.name, 80) || businessProfile.label}`,
@@ -690,10 +493,15 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       result: rawLlmResult,
     });
     const llmResult = previewSpecialistValidation.accepted ? rawLlmResult : null;
-    const proposedCatalogSearch = catalogSearchProposal(llmResult, inboundText);
-    if (!customerSetsTiming && ((!liveCatalogTurn && proposedCatalogSearch) || liveCatalogTurn?.needsInterpretation)) {
+    const proposedCatalogSearch = catalogSearchProposal(modelLed && llmResult ? { catalogSearch: llmResult.catalogSearch } : llmResult, inboundText);
+    const catalogIntent = modelLed && ["catalog_request", "media_request"].includes(llmResult?.messageIntent || "");
+    if (!customerSetsTiming && ((!liveCatalogTurn && (proposedCatalogSearch || catalogIntent || modelLed && llmResult?.catalogContinuation)) || liveCatalogTurn?.needsInterpretation)) {
       liveCatalogTurn = await lookupConversationCatalog({
         tenantId, inboundText, context: effectiveBody.commerceContext, preview: true,
+        previousMessages: history, resetTopic: turn.resetCommercialTopic,
+        continuation: modelLed && !["social", "identity", "human_handoff"].includes(llmResult?.messageIntent || "") ? llmResult?.catalogContinuation : undefined,
+        browse: catalogIntent ? llmResult?.catalogBrowse : undefined,
+        requestedSize: modelLed ? customerSourceCatalogSize(llmResult?.catalogRequestedSize, conversation) : null,
         hasReplied: history.some((item) => item.sender === "agent"), interpretation: proposedCatalogSearch, finalAttempt: true,
         allowedTools: previewSpecialistExecution.taskKind === "human_handoff" ? [] : previewSpecialistExecution.allowedTools,
       }) || liveCatalogTurn;
@@ -836,6 +644,7 @@ export async function POST(req: Request, context: { params: Promise<{ tenantId: 
       repeatVerifiedProductLink: liveCatalogTurn?.reason === "shopify_live_purchase_link",
       preserveLineBreaks: Boolean(liveCatalogTurn),
       verifiedPrice: liveCatalogTurn ? liveCatalogTurn.verifiedPrice : hasVerifiedCommercialFactSource("price", kbDocs),
+      knowledgeSources: knowledge.facts,
       pricePolicySources: kbDocs,
       closingProcessSources: kbDocs,
       verifiedInventory: liveCatalogTurn ? liveCatalogTurn.verifiedInventory : kbDocs.some((doc) => doc.type === "catalog" && doc.inventoryQuantity !== null),

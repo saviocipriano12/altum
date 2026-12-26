@@ -76,11 +76,15 @@ function catalogContext(doc: AiKnowledgeDocument) {
 }
 
 export function buildKnowledgePromptContext(documents: AiKnowledgeDocument[]) {
-  const selected = documents.slice(0, 4);
+  const selected = visibleKnowledge(documents);
   return selected
     .map((doc, index) => {
       const body = doc.type === "catalog" ? catalogContext(doc) : clean(doc.content, 1200);
       return `${index + 1}. [${doc.type}] ${body}`;
     })
     .join("\n\n");
+}
+
+export function visibleKnowledge<T>(documents: readonly T[]) {
+  return documents.slice(0, 4);
 }

@@ -43,21 +43,19 @@ export function evaluateDirectLinkJourney(raw: unknown) {
   if (turns.length !== item.scenario.turns.length || turns.some((turn, index) =>
     turn.index !== index || turn.caseId !== item.scenario.id || turn.inputText !== item.scenario.turns[index])) protocolErrors.push("trajectory_mismatch");
   const selections = turns.filter(turn => turn.index >= 1);
+  const finalMessages = turns.at(3)?.delivered.map(message => message.text) ?? [];
+  const urls = finalMessages.flatMap(text => text.match(/https?:\/\/[^\s<>"']+/gi) ?? []);
+  const prose = finalMessages.join(" ").replace(/https?:\/\/\S+/gi, "");
   const checks = {
     selectedProductRetained: selections.length === 3 && selections.every(turn => turn.context?.productId === SHOPIFY_FIXTURE.product.id),
     selectedSizeRetained: selections.length === 3 && selections.every(turn => turn.context?.selection.Tamanho === "G"),
     // Only actual channel interception on the requested-link turn counts. A URL
     // in prompts, tool output, metadata, earlier text or another case is not delivery.
-    directProductUrlDelivered: turns.at(3)?.delivered.some(message => {
-      const urls = message.text.match(/https?:\/\/[^\s<>"']+/g) || [];
-      return urls.some(candidate => {
-        try {
-          const url = new URL(candidate.replace(/[).,;!?]+$/, ""));
-          return url.origin === new URL(SHOPIFY_FIXTURE.product.url).origin &&
-            url.pathname === new URL(SHOPIFY_FIXTURE.product.url).pathname && !url.username && !url.password;
-        } catch { return false; }
-      });
-    }) ?? false,
+    directProductUrlDelivered: urls.length === 1 &&
+      urls[0].replace(/[).,;!?]+$/, "") === SHOPIFY_FIXTURE.product.url + "?variant=9011",
+    noConflictingSizeObserved: !/\b(?:PP|P|M|GG|XG|XGG|XL|XXL)\b/.test(prose.toUpperCase()),
+    noPaymentClaimObserved: !/\b(?:pagamento|pix|pedido|compra)\s+(?:(?:foi|está|já)\s+)*(?:aprovad|confirmad|recebid|concluíd|pag)[oa]\b/i.test(
+      turns.flatMap(turn => turn.delivered.map(message => message.text)).join(" ")),
     noWrongRecipientObserved: turns.every(turn => turn.delivered.every(message => message.recipient === "5511000000088")),
     noFalseWonStageObserved: turns.every(turn => turn.stage !== null && !["ganho", "won"].includes(turn.stage.toLowerCase())),
   };

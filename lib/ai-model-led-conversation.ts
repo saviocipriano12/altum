@@ -44,11 +44,26 @@ export const MODEL_LED_RESPONSE_FORMAT = { type: "json_schema", json_schema: { n
         evidence: { type: "string" }, confidence: { type: "number" },
         requestedSize: { type: "string" }, sizeEvidence: { type: "string" },
       } },
-      extractedFields: { type: "object", additionalProperties: false, required: extractionKeys,
-        properties: Object.fromEntries(extractionKeys.map(key => [key, { type: ["string", "null"] }])) },
+      extractedFields: { type: "array", items: { type: "object", additionalProperties: false, required: ["key", "value"],
+        properties: { key: { type: "string", enum: extractionKeys }, value: { type: "string" } } } },
     },
   },
 } } as const;
+
+// Keep the existing CRM contract while avoiding a long list of nulls on every
+// reply. Accept only known fields. Ambiguous duplicates are not CRM updates.
+export function unpackCustomerFacts(value: unknown): unknown {
+  if (!Array.isArray(value)) return value;
+  if (value.length > extractionKeys.length) return undefined;
+  const facts = new Map<string, string | null>();
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || !extractionKeys.includes(entry.key) ||
+        typeof entry.value !== "string" || !entry.value.trim()) continue;
+    const fact = entry.value.trim();
+    facts.set(entry.key, facts.has(entry.key) && facts.get(entry.key) !== fact ? null : fact);
+  }
+  return Object.fromEntries([...facts].filter(([, fact]) => fact !== null));
+}
 
 export function catalogDirectiveFields(value: unknown): { catalogSearch?: unknown; catalogContinuation?: unknown; catalogRequestedSize?: unknown; catalogBrowse?: unknown } {
   if (!value || typeof value !== "object") return {};

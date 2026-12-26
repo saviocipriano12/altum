@@ -9,16 +9,15 @@ export function explicitCustomerResponseFormat(value: string): AiResponseFormatP
   const collect = (pattern: RegExp, format: AiResponseFormatPreference) => {
     for (const match of text.matchAll(pattern)) signals.push({ index: match.index!, format });
   };
-  collect(/\b(?:nao (?:consigo|posso) (?:ouvir|escutar)|sem (?:audio|voz|fone)|nao (?:quero|mande|manda|envie|envia)(?: (?:em|por))? (?:audio|voz))\b/g, "text");
-  collect(/\bnao (?:quero|mande|manda|envie|envia)(?: (?:em|por))? (?:texto|mensagem escrita)\b/g, "audio");
-  const request = /\b(?:prefiro|quero|manda[r]?|mande|envia[r]?|envie|responda|responde[r]?|fala[r]?|fale)(?:\s+(?:me|comigo|receber|tudo|isso|so|somente|aqui|em|por|via|uma|mensagem)){0,5}\s+(audio|voz|texto|escrito|escrita)\b/g;
+  collect(/\b(?:nao (?:consigo|posso) (?:ouvir|escutar)|sem (?:audio|voz|fone))\b/g, "text");
+  const request = /\b(nao\s+)?(?:me\s+)?(?:prefiro|quero|manda[r]?|mande|envia[r]?|envie|responda|responde[r]?|fala[r]?|fale)(?:\s+(?:me|comigo|receber|tudo|isso|so|somente|aqui|em|por|via|uma|mensagem)){0,5}\s+(audio|voz|texto|escrito|escrita)\b/g;
   for (const match of text.matchAll(request)) {
-    const prefix = text.slice(Math.max(0, match.index! - 6), match.index!);
-    if (/\bnao\s+$/.test(prefix)) continue;
-    signals.push({ index: match.index!, format: /^(audio|voz)$/.test(match[1]) ? "audio" : "text" });
+    const audio = /^(audio|voz)$/.test(match[2]);
+    signals.push({ index: match.index!, format: audio !== Boolean(match[1]) ? "audio" : "text" });
   }
-  collect(/\b(?:audio|voz) (?:por favor|em vez de texto)\b/g, "audio");
-  collect(/\b(?:texto|escrito) (?:por favor|em vez de audio)\b/g, "text");
+  // A trailing “por favor” must not turn “não mande áudio” into a request for voice.
+  collect(/(?:^|[.,;!?]\s*)(?:em |por )?(?:audio|voz) (?:por favor|em vez de texto)\b/g, "audio");
+  collect(/(?:^|[.,;!?]\s*)(?:em |por )?(?:texto|escrito) (?:por favor|em vez de audio)\b/g, "text");
   return signals.sort((a, b) => b.index - a.index)[0]?.format || null;
 }
 

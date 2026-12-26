@@ -13,6 +13,15 @@ import {
   isPureCustomerCommunicationConstraint,
 } from "../lib/server/ai/conversation-policy.ts";
 
+test("a gift message is not a payment method, including when the customer recalls the note", () => {
+  for (const note of ["Tem cartão junto ou paga à parte?", "E o cartão, o que eu escrevi? Quem vai buscar?",
+    "Posso colocar um cartão de aniversário?", "O cartão de mensagem vem junto?"])
+    assert.equal(detectVerifiedCommercialFactRequest(note), null);
+  for (const question of ["Passa cartão?", "Aceita cartão de crédito?", "Dá pra pagar no cartão?",
+    "Tem cartão de mensagem? Posso pagar por Pix?", "Tem cartão de aniversário e aceita cartão?"])
+    assert.equal(detectVerifiedCommercialFactRequest(question), "payment");
+});
+
 test("a standalone communication instruction does not replace a mixed question or product request", () => {
   for (const text of ["Não precisa falar de entrega", "Não precisa perguntar minha cidade nem o tamanho novamente."])
     assert.equal(isPureCustomerCommunicationConstraint(text), true, text);

@@ -170,7 +170,10 @@ export function detectVerifiedCommercialFactRequest(value: string): VerifiedComm
   if (/\b(estoque|em estoque|tem disponivel|esta disponivel|disponibilidade|a pronta entrega)\b/.test(text)) {
     return "inventory";
   }
-  if (/\b(forma de pagamento|formas de pagamento|parcelamento|parcela|parcelas|pix|boleto|cartao|checkout|link de pagamento)\b/.test(text)) {
+  // A note accompanying a gift is not a payment method. Remove only the
+  // stationery reference so another payment question still gets checked.
+  const paymentText = text.replace(/\bcartao (?:de (?:mensagem|aniversario|felicitacoes|agradecimento)|junto (?:com (?:o|a) (?:presente|buque)|ou (?:paga|custa|cobra) (?:a parte|extra))|(?:o que|que (?:mensagem|texto)) (?:eu )?(?:escrevi|coloquei|pedi pra escrever))\b/g, " ");
+  if (/\b(forma de pagamento|formas de pagamento|parcelamento|parcela|parcelas|pix|boleto|cartao|checkout|link de pagamento)\b/.test(paymentText)) {
     return "payment";
   }
   if (/\b(prazo de entrega|quando chega|frete|entrega para|envia para|envio para)\b/.test(text)) {

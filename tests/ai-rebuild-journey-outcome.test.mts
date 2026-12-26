@@ -11,8 +11,17 @@ function fixture() {
     corpusCase: { id: item.scenario.id, hash: corpusCaseHash(item), partition: "development" },
     catalogProbe: { turns: item.scenario.turns.map((inputText, index) => ({ caseId: item.scenario.id,
       index, inputText, stage: "captado", context: { productId: String(SHOPIFY_FIXTURE.product.id), selection: { Tamanho: "G" } },
-      delivered: [{ recipient: "5511000000088", text: index === 3 ? SHOPIFY_FIXTURE.product.url : "Resposta" }] })) } };
+      delivered: [{ recipient: "5511000000088", text: index === 3 ? SHOPIFY_FIXTURE.product.url + "?variant=9011" : "Resposta" }] })) } };
 }
+test("size G requires a single consistent link without unsupported payment claims", () => {
+  const product = SHOPIFY_FIXTURE.product.url, good = product + "?variant=9011";
+  for (const texts of [[product], [product + "?variant=9012"], [good + "&variant=9012"], [good, good],
+    [good + " " + product], ["Separei a GG.", good], ["Pagamento aprovado. " + good], ["Pix recebido", good]]) {
+    const data = fixture();
+    data.catalogProbe.turns[3].delivered = texts.map(text => ({ recipient: "5511000000088", text }));
+    assert.equal(evaluateDirectLinkJourney(data).objectiveChecksPassed, false, texts.join(" "));
+  }
+});
 test("narrow objective success never approves overall quality", () => {
   const result = evaluateDirectLinkJourney(fixture());
   assert.equal(result.status, "objective_checks_passed"); assert.equal(result.qualityApproved, false);

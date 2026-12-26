@@ -17,8 +17,9 @@ import {
 import { AI_SPECIALIST_TIMEOUT_MS } from "@/lib/server/ai/specialist-execution";
 import { selectConversationContext } from "./conversation-context";
 import { boundedCustomerContent } from "./customer-content";
+import { serviceRequest, SERVICE_MODELS, type ServiceProfile } from "@/lib/ai-service-pilot";
 import { buildModelLedConversationMessages } from "./model-led-prompt";
-import { normalizeMessageIntent, catalogDirectiveFields, MODEL_LED_RESPONSE_FORMAT, type MessageIntent } from "@/lib/ai-model-led-conversation";
+import { normalizeMessageIntent, catalogDirectiveFields, MODEL_LED_RESPONSE_FORMAT, unpackCustomerFacts, type MessageIntent } from "@/lib/ai-model-led-conversation";
 
 type ConversationMessage = {
   id: string;
@@ -62,6 +63,7 @@ export type ConversationAgentInput = {
   runtimeStateSummary?: string;
   leadMemorySummary?: string;
   supervisorInstruction?: string;
+  quotedExercise?: "word" | "topic";
   commercialBrainSummary?: string;
   toneOfVoice: string;
   businessSummary: string;
@@ -81,6 +83,7 @@ export type ConversationAgentInput = {
   kbDocs: KnowledgeDoc[];
   preferredProviders: AltumAiProvider[];
   modelLedConversation?: boolean;
+  serviceProfile?:ServiceProfile;
   commerceContext?: Record<string, unknown>;
   verifiedCatalogReply?: Record<string, unknown>;
   toolFeedback?: Record<string, unknown>;
@@ -103,6 +106,7 @@ export type ConversationAgentResult = {
   catalogRequestedSize?: unknown;
   catalogBrowse?: unknown;
   messageIntent?: MessageIntent;
+  answerMode?:"direct"|"verified_only"|"combine";
   pipelineStage?: unknown;
   inputTokens?: number;
   outputTokens?: number;
@@ -207,11 +211,12 @@ function normalizeAgentResult(
     provider,
     model,
     fallbackUsed,
-    extractedFields: normalizeExtractedFields(payload.extractedFields),
+    extractedFields: normalizeExtractedFields(unpackCustomerFacts(payload.extractedFields)),
     catalogSearch: payload.catalogSearch,
     catalogContinuation: payload.catalogContinuation,
     ...catalogDirectiveFields(payload.catalogDirective),
     messageIntent: normalizeMessageIntent(payload.messageIntent),
+    answerMode:payload.answerMode==="direct" || payload.answerMode==="verified_only" || payload.answerMode==="combine" ? payload.answerMode : undefined,
     pipelineStage: payload.pipelineStage,
     inputTokens: usage?.inputTokens,
     outputTokens: usage?.outputTokens,
@@ -569,7 +574,7 @@ async function callOpenAI(input: ConversationAgentInput, model: string) {
       Authorization: `Bearer ${env.apiKey}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
+    body: JSON.stringify(input.serviceProfile ? serviceRequest(input.serviceProfile,messages) : {
       model,
       temperature: 0.25,
       response_format: input.modelLedConversation ? MODEL_LED_RESPONSE_FORMAT : { type: "json_object" },
@@ -585,9 +590,21 @@ async function callOpenAI(input: ConversationAgentInput, model: string) {
     throw new Error(`openai_auth_or_request_failed (${model}): ${message}`);
   }
 
-  const data = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  const data = (await response.json()) as { model?:string; usage?:{prompt_tokens:number;completion_tokens:number}; choices?: Array<{ finish_reason?:string; message?: { content?: string } }> };
   const raw = data.choices?.[0]?.message?.content || "";
   const payload = parseJsonPayload(raw);
+  if(input.serviceProfile) {
+    if(data.model !== model || data.choices?.[0]?.finish_reason !== "stop" || !data.usage || !payload?.answerMode) return null;
+    const rates=SERVICE_MODELS[input.serviceProfile];
+    const {prompt_tokens:inputTokens,completion_tokens:outputTokens}=data.usage;
+    const directive = {...(payload.catalogDirective as Record<string,unknown>)};
+    for (const field of ["evidence","sizeEvidence"]) {
+      const value=directive[field];
+      if (typeof value==="string") directive[field]=value.trim().replace(/^["“](.+)["”]$/u,"$1");
+    }
+    return normalizeAgentResult({...payload,nextAction:undefined,catalogDirective:directive},"openai",model,false,{inputTokens,outputTokens,
+      estimatedCostUsd:(inputTokens*rates.inputUsdPerMillion+outputTokens*rates.outputUsdPerMillion)/1e6});
+  }
   const usage = estimateUsage("openai", model, messages.map(message => message.content), sanitizeText(raw, 1800));
   return normalizeAgentResult(payload, "openai", model, false, usage);
 }
@@ -745,6 +762,12 @@ export async function runConversationAgent(
   policy: RuntimePolicy
 ): Promise<ConversationAgentRunResult> {
   const providers = candidateProviders(policy, input.preferredProviders);
+  if (input.serviceProfile) {
+    // No automatic provider switch or hidden retry during the controlled comparison.
+    if (!input.modelLedConversation || providers[0] !== "openai") return {result:null,providerFallbackTriggered:false};
+    const result=await callOpenAI(input,SERVICE_MODELS[input.serviceProfile].model);
+    return {result,providerFallbackTriggered:false};
+  }
   let fallbackUsed = false;
   let lastProviderError = "";
 

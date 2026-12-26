@@ -8,11 +8,13 @@ const { enrichInboundMessageForAgent: enrich } = await import("../lib/server/ai/
 const { inboundSourceProof } = await import("../lib/server/ai/inbound-enrichment-source.ts");
 const { conversationMessageContent } = await import("../lib/server/ai/customer-content.ts");
 const tenantId = `qa_audio_understanding_${Date.now()}`;
+let fileName = "";
 let sequence = 0, calls = 0, fail = false, transcript = "Tamanho GG";
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   assert.equal(String(url), "https://api.openai.com/v1/audio/transcriptions", "no real provider or business transport is allowed");
   assert.ok(init?.body instanceof FormData); assert.equal(init.body.get("language"), "pt"); calls++;
+  fileName = (init.body.get("file") as File).name;
   return fail ? new Response("fictional unavailable", { status: 503 }) : Response.json({ text: transcript });
 };
 async function fixture() {
@@ -66,4 +68,45 @@ test("a legacy transcript cut at 1400 is reprocessed once and a provider failure
   fail = true;
   try { const unavailable = await enrich(await f2.input()); assert.equal(unavailable.source, "fallback"); assert.notEqual(unavailable.normalizedText, legacy); }
   finally { fail = false; }
+});
+
+test("only noise is unavailable, while a short correction after a noise marker stays in history", async () => {
+  for (const value of ["[inaudível] [silêncio]...", "[ruído] (incompreensível)", "[noise] (no speech)", "…", "(música)"]) {
+    const f = await fixture(); transcript = value;
+    await enrich(await f.input());
+    const row = await f.message.get();
+    assert.equal(row.get("aiMediaProcessError"), "audio_transcription_low_clarity");
+    assert.match(conversationMessageContent(row.data()!, row.createTime), /transcrição indisponível/);
+  }
+  for (const value of ["G", "Não", "2", "[ruído] Na verdade quero GG", "(silêncio) Não quero comprar"]) {
+    const f = await fixture(); transcript = value;
+    await enrich(await f.input());
+    const row = await f.message.get();
+    assert.equal(row.get("aiMediaProcessError"), null);
+    assert.equal(conversationMessageContent(row.data()!, row.createTime), value);
+    assert.equal((await enrich(await f.input())).source, "cached");
+  }
+});
+
+test("noise-only legacy cache is not a buyer statement and a failed retry removes its stale summary", async () => {
+  const f = await fixture(), src = await f.message.get(), noise = "(ruído) [inaudível]";
+  await f.message.update({ aiNormalizedText: noise, aiMultimodalSummary: "Audio transcrito: " + noise, aiMediaWriteToken: "legacy",
+    aiMediaSourceProof: inboundSourceProof(src.data()!, src.createTime!) });
+  const cached = await f.message.get();
+  assert.match(conversationMessageContent(cached.data()!, cached.createTime), /transcrição indisponível/);
+  fail = true;
+  try {
+    assert.equal((await enrich(await f.input())).source, "fallback");
+    assert.equal((await f.message.get()).get("aiMultimodalSummary"), null);
+  } finally { fail = false; }
+});
+
+test("transcription request labels mobile formats by the declared MIME type", async () => {
+  for (const [mime, extension] of [["audio/mp4", "mp4"], ["audio/x-m4a", "m4a"], ["audio/ogg; codecs=opus", "ogg"],
+    ["audio/webm; codecs=opus", "webm"], ["audio/mpeg", "mp3"], ["audio/flac", "flac"]]) {
+    const f = await fixture(); transcript = "Só amanhã";
+    await f.message.update({ mediaUrl: "data:" + mime + ";base64," + qaWaveBuffer().toString("base64") });
+    assert.equal((await enrich(await f.input())).normalizedText, transcript);
+    assert.equal(fileName, "audio." + extension);
+  }
 });

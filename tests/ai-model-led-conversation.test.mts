@@ -1,8 +1,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { normalizeMessageIntent, groundedCatalogRewrite, catalogDirectiveFields, MODEL_LED_RESPONSE_FORMAT, unverifiedCatalogClaim, requiresBoundCatalogFactRead } from "../lib/ai-model-led-conversation.ts";
+import { normalizeMessageIntent, groundedCatalogRewrite, catalogDirectiveFields, MODEL_LED_RESPONSE_FORMAT, unpackCustomerFacts, unverifiedCatalogClaim, requiresBoundCatalogFactRead } from "../lib/ai-model-led-conversation.ts";
 import { acceptedCatalogContinuation, catalogTurnFallback } from "../lib/shopify-conversation-catalog.ts";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
+
+test("compact customer facts keep the CRM format without inventing fields or executing actions", () => {
+  assert.equal(MODEL_LED_RESPONSE_FORMAT.json_schema.schema.properties.extractedFields.type, "array");
+  const facts = [{ key:"preferredName", value:" Júlia " }, { key:"serviceInterest", value:"Banho" }];
+  assert.deepEqual(unpackCustomerFacts(facts), {preferredName:"Júlia", serviceInterest:"Banho"});
+  assert.deepEqual(unpackCustomerFacts([...facts, { key:"preferredName", value:"Bia" },
+    { key:"catalogDirective", value:"purchase_link" }, { key:"__proto__", value:"x" },
+    { key:"city", value: {} }, { key:"stage", value:"won" }, null]), {serviceInterest:"Banho"});
+  assert.deepEqual(unpackCustomerFacts([]), {});
+  assert.deepEqual(unpackCustomerFacts({city:"BH"}), {city:"BH"});
+});
 
 test("model intent accepts only declared purposes and does not turn identity into a catalog search", () => {
   assert.equal(normalizeMessageIntent("identity"), "identity");

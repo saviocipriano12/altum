@@ -1,7 +1,8 @@
+import { claimsBooking, enrollmentAfterLink, timetableVerdict } from "./service-evidence";
 import { createHash } from "node:crypto";
 import { assistantRoleUsesCommercialFunnel, type AltumAssistantRole } from "@/lib/ai-assistant-role";
 import { CLOSING_TEAM_HANDOFF_OFFER, findPublishedContractEmailStep, findPublishedContractProcess, findPublishedProposalTeamReply } from "@/lib/server/ai/published-offer";
-import { handoffAcknowledgement } from "@/lib/shopify-conversation-catalog";
+import { handoffAcknowledgement, selectedCatalogIntent } from "@/lib/shopify-conversation-catalog";
 import { extractObservedBuyerBudget } from "@/lib/server/crm/conversation-facts";
 import { verifiedBudgetRecallWithoutAmounts } from "./buyer-budget-recall";
 import { disclosesAccessCredential, mentionsPaymentSecrets, offersOrDisclosesAccessCredential, solicitsAccessCredential } from "./credential-guidance";
@@ -225,6 +226,31 @@ export function composeAiResponse(input: {
   const turnKind = classifyConversationTurn(inboundText, input.messageType || "text", input.trustedAudioText).kind;
   const waitingForDecision = !isHandoff && turnKind === "decision_pause";
   const respectsCallback = !isHandoff && turnKind === "customer_callback";
+  const lessonMode = /\b(?:particular(?:es)?|em (?:grupo|turmas?)|individu(?:al|ais)|coletiv[ao]s?)\b/;
+  if (!isHandoff && !input.verifiedExecution && !input.verifiedUrls?.length &&
+      lessonMode.test(comparable(inboundText)) && lessonMode.test(comparable(text)) &&
+      (inboundText.includes("?") || /\b(?:tem que ser|oferecem|tem opcao|voces tem)\b/.test(comparable(inboundText))) &&
+      (!/\b(?:nao sei|nao tenho|nao consigo|nao ha|preciso confirmar|nao esta informado)\b/.test(comparable(text)) ||
+        splitConversationSentences(text).some(line => lessonMode.test(comparable(line)) && !line.includes("?") &&
+          !/\b(?:nao sei|nao tenho|nao consigo|nao ha|preciso confirmar|nao esta informado)\b/.test(comparable(line)))) &&
+      /\b(?:aulas?|cursos?|turmas?)\b/.test(comparable(text + " " + (input.previousOutboundText || ""))) &&
+      !input.knowledgeSources?.some(source=>source.useInAi!==false && splitConversationSentences(source.content).some(line=>
+        !line.includes("?") && /\b(?:aulas?|cursos?|turmas?)\b/.test(comparable(line)) && lessonMode.test(comparable(line))))) {
+    text = "Ainda não tenho confirmação se as aulas são individuais ou em grupo. A equipe pode esclarecer isso antes da inscrição.";
+    blockedReasons.push("unverified_lesson_format");
+  }
+  // Receiving text in chat is not evidence of writing to an order.
+  // Keep recall, questions about the note and actual handoffs intact.
+  const noteContext = comparable(`${input.previousOutboundText || ""} ${inboundText} ${text}`);
+  const noteSubmission = /\b(?:dedicatoria|cartao de (?:mensagem|aniversario)|cartao com mensagem|(?:do|no|para o|pro) cartao|buque)\b/.test(noteContext)
+    && /^(?:(?:a|o) )?(?:mensagem|dedicatoria|recado|texto)(?: (?:do|no|para o|pro) cartao)? (?:e|seria|vai ser|fica) .+/.test(comparable(inboundText))
+    && !inboundText.includes("?");
+  const noteClaim = /\b(?:dedicatoria|texto do cartao|mensagem (?:no|do|para o) cartao|recado)\b/.test(comparable(text)) &&
+    /\b(?:(?:sera|foi|vai ser|ja esta) (?:incluid[ao]|adicionad[ao]|impress[ao]|escrit[ao])|(?:inclui|adicionei|coloquei|vou colocar|vou incluir|vamos incluir) .{0,100}(?:cartao|pedido))\b/.test(comparable(text));
+  if (!isHandoff && !input.verifiedExecution && !input.verifiedUrls?.length && (noteSubmission || noteClaim)) {
+    text = "Recebi o texto aqui na conversa. Antes de finalizar a compra, confira se ele consta no pedido.";
+    transformations.push("order_note_received_only");
+  }
   if (REQUESTS_MEDICATION_GUIDANCE.test(comparable(inboundText))) {
     text = input.handoffResult && handoffText ? `${MEDICATION_GUIDANCE_REPLY} ${handoffText}` : MEDICATION_GUIDANCE_REPLY;
     blockedReasons.push("medication_guidance_requires_professional");
@@ -283,7 +309,7 @@ export function composeAiResponse(input: {
     && asksForUndocumentedQuoteInputs(text, input.pricePolicySources || [])) {
     text = UNCONFIRMED_QUOTE_REPLY;
     blockedReasons.push("undocumented_quote_inputs");
-  } else if (!input.verifiedPrice && text !== buyerBudgetReply && PRICE_AMOUNT.test(verifiedBudgetRecallWithoutAmounts(inboundText, text, input.observedBuyerBudget))) {
+  } else if (!input.verifiedPrice && text !== buyerBudgetReply && PRICE_AMOUNT.test(requestedFact==="price" ? text : verifiedBudgetRecallWithoutAmounts(inboundText, text, input.observedBuyerBudget))) {
     if (declaredBudget) {
       const amount = declaredBudget.replace(/ reais?$/, "").replace(/\s*k$/, " mil");
       text = `Entendi. Vou considerar o orçamento de R$ ${amount} que você informou.`;
@@ -311,6 +337,25 @@ export function composeAiResponse(input: {
   if (!input.verifiedInventory && /\b(temos\s+em\s+estoque|estoque\s+garantido|disponibilidade\s+garantida)\b/i.test(text)) {
     text = "Vou confirmar a disponibilidade correta antes de orientar você. Qual produto você quer verificar?";
     blockedReasons.push("unverified_inventory");
+  }
+  // A conditional request or a delivery policy is not evidence of pickup.
+  // Only the current company's enabled, explicit policy can support an answer.
+  const pickup = /\b(?:retirada|retirar|buscar (?:na|no) (?:loja|local))\b/;
+  const pickupQuestion = pickup.test(comparable(inboundText)) &&
+    /\b(?:posso|pode|podemos|aceita|permite|fazem|oferecem|da pra|tem como|e possivel|qual horario|que horas)\b/.test(comparable(inboundText));
+  const pickupClaim = /\b(?:(?:oferecemos|oferece|aceitamos|permitimos|temos|fazemos) (?:a |opcao de )?retirada|(?:pode|podem|possivel) (?:retirar|buscar na loja)|retirada (?:esta |e )?(?:possivel|disponivel|confirmada|liberada))\b/;
+  if (!isHandoff && !input.verifiedExecution && !blockedReasons.length && !input.verifiedUrls?.length &&
+    (pickupQuestion || pickupClaim.test(comparable(text)))) {
+    const policies=(input.knowledgeSources || []).filter(s=>s.useInAi!==false).flatMap(s=>splitConversationSentences(s.content))
+      .filter(s=>!s.includes("?")).map(s=>comparable(s)).filter(s=>pickup.test(s));
+    const denied=policies.some(s=>/\bnao (?:oferecemos|fazemos|permitimos|aceitamos) retirada\b/.test(s));
+    const schedule = /^retirada(?: (?:na|no|em) [a-z0-9 ]{1,50})? de (?:segunda|terca|quarta|quinta|sexta|sabado|domingo) a (?:segunda|terca|quarta|quinta|sexta|sabado|domingo) das \d{1,2}h(?:\d{2})? as \d{1,2}h(?:\d{2})?$/;
+    const allowed=policies.some(s=>(pickupClaim.test(s) || schedule.test(s)) && !/\b(?:nao|se|talvez|exceto)\b/.test(s));
+    if (!allowed || denied) {
+      text = denied && !allowed ? "A loja não oferece retirada." :
+        "Ainda não tenho confirmação de que a loja oferece retirada. Um atendente pode conferir essa opção e o horário antes da compra.";
+      blockedReasons.push("unverified_pickup");
+    }
   }
   if (!input.verifiedDelivery && /\b(entrega\s+garantida|chega\s+(hoje|amanha)|entregamos\s+em\s+\d+)\b/i.test(text)) {
     text = "Vou confirmar o prazo de entrega para não passar uma informação incorreta. Qual produto e região devo verificar?";
@@ -395,8 +440,15 @@ export function composeAiResponse(input: {
 
   const isCorrection = /\b(na\s+verdade|corrigindo|correcao|não\s+é|nao\s+e|mudei|agora\s+é|agora\s+e)\b/i.test(inboundText);
   const contradictedConfirmedKeys: string[] = [];
-  if (isCorrection && input.relationshipState) {
+  // A verified variant change can repeat the unchanged product or purpose.
+  const verifiedSizeChange = input.liveCatalogPrice && input.verifiedInventory && selectedCatalogIntent(inboundText)?.kind === "size";
+  if (isCorrection && input.relationshipState && !verifiedSizeChange) {
     for (const fact of Object.values(input.relationshipState.facts)) {
+      // A correction to an order must not invalidate the customer's identity.
+      // Keep checking the name when it is the subject of the correction.
+      if (fact.key === "preferredName" && !/\b(nome|me cham\w*|sou (?:o|a)|pode chamar|assino)\b/.test(comparable(inboundText))) continue;
+      if (fact.key === "city" && /\b(tamanho|tamanhos|cor|modelo|quantidade)\b/.test(comparable(inboundText))
+        && !/\b(cidade|moro|sou de|entreg\w*|endereco|destino|cep)\b/.test(comparable(inboundText))) continue;
       const oldValue = clean(fact.value, 180);
       if (fact.status === "confirmed" && oldValue.length >= 3 && comparable(text).includes(comparable(oldValue)) && !comparable(inboundText).includes(comparable(oldValue))) {
         contradictedConfirmedKeys.push(fact.key);
@@ -493,9 +545,28 @@ export function composeAiResponse(input: {
     }
   }
 
+  const enrollment = !isHandoff && !input.verifiedExecution && !waitingForDecision && !respectsCallback && !blockedReasons.length
+    ? enrollmentAfterLink(inboundText, input.previousOutboundText || "", input.knowledgeSources) : null;
+  if (enrollment && text !== enrollment) {
+    text = enrollment;
+    transformations.push("enrollment_confirmation_grounded");
+  }
+  if (!isHandoff && !input.verifiedExecution && claimsBooking(text)) {
+    text = "Ainda não tenho confirmação da reserva. Posso pedir à equipe que confira o horário?";
+    blockedReasons.push("unverified_booking");
+  } else if (!isHandoff && !input.verifiedExecution && !waitingForDecision && !respectsCallback &&
+      timetableVerdict(text, inboundText, input.knowledgeSources) === false) {
+    text = "Não consegui confirmar os dias e horários. Posso pedir à equipe que confira?";
+    blockedReasons.push("unverified_service_hours");
+  }
+
   const questionLimit = input.customerUpdate && input.decision === "respond" ? 0 : 1;
-  let oneQuestion = countConversationQuestions(text) > questionLimit ? keepConversationQuestionLimit(text, questionLimit) : text;
-  if (questionLimit === 0 && countConversationQuestions(oneQuestion)) oneQuestion = "Entendido. Vou considerar essa atualização.";
+  let oneQuestion = text;
+  if (countConversationQuestions(text) > questionLimit) {
+    oneQuestion = questionLimit === 0
+      ? splitConversationSentences(text).filter(sentence=>!countConversationQuestions(sentence)).join(" ") || "Entendi, obrigado por avisar."
+      : keepConversationQuestionLimit(text, questionLimit);
+  }
   if (oneQuestion !== text) transformations.push("extra_questions_removed");
   text = clean(oneQuestion, 4000);
   if (!text) {

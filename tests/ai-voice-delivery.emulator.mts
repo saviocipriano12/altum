@@ -7,7 +7,7 @@ Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBL
   FIREBASE_STORAGE_BUCKET: "demo-altum-qa-lab.appspot.com", NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: "demo-altum-qa-lab.appspot.com",
   FIREBASE_SERVICE_ACCOUNT_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "qa-fake-local-only", ALTUM_TTS_SOURCE_FORMAT: "wav" });
 const { adminDb, adminStorage } = await import("../app/lib/server/firebase-admin.ts");
-const { deliverAiConversationVoice } = await import("../lib/server/ai/voice-delivery.ts");
+const { deliverAiConversationVoice, deliverAiVoiceTurn } = await import("../lib/server/ai/voice-delivery.ts");
 const { AiVoiceDeliveryPendingError, AiVoicePreparationError } = await import("../lib/server/ai/voice-delivery-errors.ts");
 const { deliverAiConversationText } = await import("../lib/server/ai/text-delivery.ts");
 const { getChatStateDocId } = await import("../lib/server/ai/agent.ts");
@@ -185,11 +185,45 @@ test("changed playback bytes or foreign artifact paths are rejected before provi
     assert.deepEqual({ synthesis, uploads, voices, texts }, before);
   }
 });
+test("voice turn reuses a delivered link or long answer even on preparation failure and replay", async () => {
+  for (const [name, text] of [["link", "Confira a proposta em https://example.invalid/123"], ["long", "Detalhes do plano. ".repeat(30).trim()], ["short", "O valor é R$ 119,90."]]) {
+    const input = { ...await fixture("voice_turn_" + name), text };
+    const before = { synthesis, texts, voices };
+    failSynthesis = true;
+    try {
+      const first = await deliverAiVoiceTurn(input);
+      assert.equal(first.kind, "text");
+      if (first.kind !== "text") throw new Error("missing fallback");
+      assert.equal(first.text, name === "short" ? "Não consegui enviar o áudio agora. Segue por escrito:\n\n" + text : text);
+      const repeat = await deliverAiVoiceTurn(input);
+      assert.equal(repeat.receipt.messageId, first.receipt.messageId);
+      assert.deepEqual({ synthesis, texts, voices }, { synthesis: before.synthesis + 1, texts: before.texts + 1, voices: before.voices });
+    } finally { failSynthesis = false; }
+  }
+});
+
+test("missing voice acknowledgement after a link never dispatches a second text", async () => {
+  const input = { ...await fixture("uncertain_after_link"), text: "A proposta está em https://example.invalid/proposta" };
+  const before = { voices, texts };
+  loseVoiceAck = true;
+  try {
+    await assert.rejects(deliverAiVoiceTurn(input), AiVoiceDeliveryPendingError);
+    await assert.rejects(deliverAiVoiceTurn(input), AiVoiceDeliveryPendingError);
+    assert.deepEqual({ voices, texts }, { voices: before.voices + 1, texts: before.texts + 1 });
+  } finally { loseVoiceAck = false; }
+});
+
 test("voice source contract wires the agent to durable delivery and only preparation error can enter its fallback", async () => {
   const source = await readFile("lib/server/ai/agent.ts", "utf8");
-  const branch = source.slice(source.indexOf("if (shouldSendVoiceReply) {", source.indexOf("let sentAsTemplate")), source.indexOf("const mediaDoc = liveCatalogTurn"));
-  assert.match(branch, /await deliverAiConversationVoice\(/);
-  assert.match(branch, /if \(!\(error instanceof AiVoicePreparationError\)\) throw error/);
+  const start = source.indexOf("if (shouldSendVoiceReply && !liveCatalogTurn?.catalogMedia?.length)", source.indexOf("let sentAsTemplate"));
+  const end = source.indexOf("const mediaDoc = liveCatalogTurn", start);
+  assert.ok(start >= 0 && end > start, "the voice branch must exclude a verified catalog image");
+  const branch = source.slice(start, end);
+  assert.match(branch, /await deliverAiVoiceTurn\(/);
+  assert.match(branch, /!voiceReplySent && !queuedPrimaryTextMessageId/);
+  const delivery = await readFile("lib/server/ai/voice-delivery.ts", "utf8");
+  assert.match(delivery, /await deliverAiConversationVoice\(/);
+  assert.match(delivery, /if \(!\(error instanceof AiVoicePreparationError\)\) throw error/);
   assert.doesNotMatch(branch, /getWhatsAppMessagingProvider|sendMetaConversationText|sendAltumVoiceReply/);
   assert.match(branch, /slot: "checkout"/); assert.match(branch, /slot: "secondary"/);
 });

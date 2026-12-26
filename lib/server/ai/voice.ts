@@ -47,13 +47,22 @@ function storageBucketName() {
   return String(process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "").trim();
 }
 
+function spokenPrice(_match: string, integer: string, fraction?: string) {
+  const units = integer.replace(/\./g, "").replace(/^0+(?=\d)/, "");
+  const cents = Number((fraction || "").padEnd(2, "0"));
+  const parts: string[] = [];
+  if (units !== "0" || !cents) parts.push(units + (units === "1" ? " real" : " reais"));
+  if (cents) parts.push(cents + (cents === 1 ? " centavo" : " centavos"));
+  return parts.join(" e ");
+}
+
 function normalizeVoiceText(value: string) {
   return cleanText(value, 3200)
-    .replace(/\[(.*?)\]\((https?:\/\/[^\s)]+)\)/g, "$1")
-    .replace(/https?:\/\/\S+/g, " link enviado na conversa ")
+    .replace(/\[(.*?)\]\((https?:\/\/[^\s)]+)\)/gi, "$1")
+    .replace(/https?:\/\/\S+/gi, " link enviado na conversa ")
     .replace(/[`*_>#]+/g, "")
-    .replace(/\s*(?:-|\u2022)\s*/g, ". ")
-    .replace(/R\$\s*([\d.,]+)/gi, "$1 reais")
+    .replace(/\s*(?:\u2022|\s[-–—]\s)\s*/g, ". ")
+    .replace(/R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:[.,](\d{1,2}))?(?!\d|[.,]\d)/gi, spokenPrice)
     .replace(/\b(\d+)%/g, "$1 por cento")
     .replace(/\b(?:prezado|prezada)\b/gi, "oi")
     .replace(/\b(?:informamos que|gostaria de informar que)\b/gi, "só pra te avisar:")
@@ -75,15 +84,22 @@ export function buildAltumSpeechDirection(text: string) {
   return `Fale em português brasileiro natural, com sotaque brasileiro neutro e voz humana de WhatsApp. ${context} Soe como uma pessoa falando com uma única pessoa: calor discreto, ritmo variável e pausas naturais entre ideias. Não cante, não anuncie, não leia como telemarketing e não acrescente nenhuma palavra ao texto. Pronuncie nomes, preços e números com calma. Evite cadência repetitiva, entusiasmo artificial, locução publicitária e final mecânico.`;
 }
 
+function voiceLimit(maxChars: number) {
+  return Math.max(260, Math.min(1400, Math.floor(Number(maxChars) || DEFAULT_MAX_VOICE_CHARS)));
+}
+
 function clampVoiceText(text: string, maxChars: number) {
   const normalized = normalizeVoiceText(text);
-  const limit = Math.max(260, Math.min(1400, Math.floor(Number(maxChars || DEFAULT_MAX_VOICE_CHARS))));
+  const limit = voiceLimit(maxChars);
   if (normalized.length <= limit) return normalized;
 
-  const slice = normalized.slice(0, limit);
-  const sentenceEnd = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf("? "), slice.lastIndexOf("! "));
-  const base = sentenceEnd > 220 ? slice.slice(0, sentenceEnd + 1) : slice.replace(/\s+\S*$/, "");
-  return `${base.trim()} Te deixei o essencial neste audio e sigo por aqui se quiser aprofundar.`;
+  // Never cut a condition or a price in half to fit the voice note.
+  const suffix = "Deixei os detalhes por escrito aqui na conversa.";
+  const room = limit - suffix.length - 1;
+  const complete = Array.from(new Intl.Segmenter("pt-BR", { granularity: "sentence" }).segment(normalized))
+    .map(part => part.index + part.segment.trimEnd().length)
+    .filter(end => end <= room).pop();
+  return complete ? normalized.slice(0, complete) + " " + suffix : suffix;
 }
 
 export function prepareAltumVoiceReplyText(text: string, maxChars = DEFAULT_MAX_VOICE_CHARS) {
@@ -93,7 +109,7 @@ export function prepareAltumVoiceReplyText(text: string, maxChars = DEFAULT_MAX_
 /** Copyable links and details omitted from a short voice note must be delivered
  * as text BEFORE the voice claims they are available in the conversation. */
 export function voiceReplyWrittenCompanion(text: string, maxChars = DEFAULT_MAX_VOICE_CHARS) {
-  const limit = Math.max(260, Math.min(1400, Math.floor(Number(maxChars || DEFAULT_MAX_VOICE_CHARS))));
+  const limit = voiceLimit(maxChars);
   return /https?:\/\//i.test(text) || normalizeVoiceText(text).length > limit ? text.trim() : null;
 }
 

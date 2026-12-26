@@ -11,7 +11,7 @@ const originalFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => { const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url); assert.ok(["localhost", "127.0.0.1"].includes(url.hostname)); return originalFetch(input, init); };
 after(async () => {
   mock.restoreAll(); globalThis.fetch = originalFetch;
-  for (const name of ["leads", "contacts", "chats", "messages", "pipeline", "tenant_settings", "tenant_entitlements", "automations", "jobs", "lead_tasks", "lead_notes", "ai_action_executions", "ai_learning_outcomes", "ai_tenant_learning_daily", "lead_conversion_trails", "tenant_usage_monthly", "audit_logs"]) {
+  for (const name of ["leads", "contacts", "chats", "messages", "pipeline", "tenant_settings", "tenants", "tenant_entitlements", "automations", "jobs", "lead_tasks", "lead_notes", "ai_action_executions", "ai_learning_outcomes", "ai_tenant_learning_daily", "lead_conversion_trails", "tenant_usage_monthly", "audit_logs"]) {
     for (const row of (await adminDb.collection(name).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(row.ref);
   }
   await adminDb.terminate();
@@ -19,7 +19,8 @@ after(async () => {
 async function fixture() {
   const id = `${tenantId}_${++sequence}`, lead = adminDb.collection("leads").doc(`${id}_lead`), chat = adminDb.collection("chats").doc(`${id}_chat`), message = adminDb.collection("messages").doc(`${id}_message`), contact = adminDb.collection("contacts").doc(`${id}_contact`);
   await adminDb.collection("pipeline").doc(tenantId).set({ tenantId, stages: [{ id: "entrada", label: "Entrada" }, { id: "proposta", label: "Proposta" }, { id: "ganho", label: "Ganho", isTerminal: true }] });
-  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true }, limits: {} });
+  await adminDb.collection("tenants").doc(tenantId).set({ tenantId, status: "active" });
+  await adminDb.collection("tenant_entitlements").doc(tenantId).set({ tenantId, mode: "custom", modules: { crm: true, automation: true }, limits: {} });
   await lead.set({ tenantId, contactId: contact.id, pipelineStage: "entrada", origem: id, ownerId: "seller_qa" });
   await contact.set({ tenantId, leadIds: [lead.id] }); await chat.set({ tenantId, leadId: lead.id, channel: "whatsapp" });
   const text = "Quero receber a proposta do produto";
@@ -129,4 +130,12 @@ for (const change of ["evidence", "claim_owner"] as const) test(`expiry cannot b
   const root = (await f.root.get()).data()!;
   assert.equal(root.status, change === "evidence" ? "reconciliation_required" : "processing");
   if (change === "claim_owner") assert.equal(root.claimToken, "another_worker_qa", "Old worker must not overwrite another claim");
+});
+
+test("CRM sem módulo de automação não cria a tarefa de uma regra", async () => {
+  const f = await fixture();
+  await adminDb.collection("tenant_entitlements").doc(tenantId).update({"modules.automation":false});
+  await execute(f.input);
+  assert.equal((await f.lead.get()).get("pipelineStage"),"proposta");
+  assert.equal((await f.tasks()).size,0);
 });

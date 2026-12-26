@@ -24,6 +24,7 @@ export type AiSpecialistToolFamily =
   | "human_handoff";
 
 export type AiSpecialistTaskKind =
+  | "sales"
   | "triage"
   | "qualification"
   | "diagnosis"
@@ -82,11 +83,13 @@ function inferTaskKind(decision: AiSpecialistSupervisorDecision): AiSpecialistTa
   if (decision.selectedSpecialist === "closer") return "closing";
   if (decision.selectedSpecialist === "consultant") return "diagnosis";
   if (decision.selectedSpecialist === "sdr") return "qualification";
+  if (decision.selectedSpecialist === "sales") return "sales";
   return "triage";
 }
 
 function completionCriteria(kind: AiSpecialistTaskKind) {
   const criteria: Record<AiSpecialistTaskKind, string[]> = {
+    sales: ["necessidade atendida com oferta verificavel", "proximo passo comercial quando solicitado"],
     triage: ["pedido atual respondido ou destino identificado", "no maximo uma pergunta util"],
     qualification: ["uma lacuna real reduzida", "contexto anterior preservado", "proximo passo sem fechamento indevido"],
     diagnosis: ["leitura util entregue", "recomendacao separada de fechamento", "hipoteses identificadas como hipoteses"],
@@ -103,6 +106,7 @@ export function compileAiSpecialistExecutionContract(input: {
   roleContract: CompiledAiRoleOperatingContract;
   autonomyMode: "copilot" | "hybrid" | "autonomous";
   tenantContextConfigured: boolean;
+  hasOfferEvidence?: boolean;
 }): AiSpecialistExecutionContract {
   const specialist = input.supervisor.selectedSpecialist;
   const taskKind = inferTaskKind(input.supervisor);
@@ -112,7 +116,10 @@ export function compileAiSpecialistExecutionContract(input: {
     input.roleContract.readiness === "ready" &&
     input.tenantContextConfigured &&
     input.supervisor.mode !== "human_handoff";
-  const allowedTools = baseTools.filter((tool) => mutatingToolsAllowed || !MUTATING_TOOLS.has(tool));
+  const allowedTools = baseTools.filter((tool) => {
+    if (input.hasOfferEvidence === false && (tool === "proposal_prepare" || tool === "checkout_prepare")) return false;
+    return mutatingToolsAllowed || !MUTATING_TOOLS.has(tool);
+  });
   const criteria = completionCriteria(taskKind);
   const failSafe = taskKind === "human_handoff" || taskKind === "support_resolution"
     ? "human_handoff"

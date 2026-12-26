@@ -11,8 +11,10 @@ import { boundedConversationText, conversationDeliveryStatus } from "./conversat
 import { getConversationRuntimeState } from "./runtime-state";
 import { completeHandlerEffects, prepareHandlerHandoffEffects, resumeHandlerEffects, type HandlerEffect } from "./handler-continuation";
 import { deliverAiConversationText } from "./text-delivery";
-import { deliverAiConversationVoice } from "./voice-delivery";
-import { AiVoicePreparationError } from "./voice-delivery-errors";
+import { deliverAiVoiceTurn } from "./voice-delivery";
+import { explicitCustomerResponseFormat, shouldPlanAudioResponse, type AiResponseFormatPreference } from "@/lib/ai-voice-policy";
+import { conversationMessageContent } from "./customer-content";
+import { conversationAudioTranscript } from "./inbound-enrichment-source";
 import { AiOutboundContextChanged } from "./outbound-conversation-context";
 import { readMatchingRelationshipFenceTarget, type ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 import { relationshipResponsePlanRef, checkedRelationshipResponse, freezeRelationshipResponse, type RelationshipResponsePayload } from "./relationship-plan";
@@ -26,12 +28,23 @@ const instruction = "Atendimento sem negociação selecionada. Resolva a dúvida
 export async function handleRelationshipMessage(input: {
   tenantId: string; chatId: string; messageId: string; fence: ConversationRelationshipFence;
   chat: DocumentSnapshot; source: DocumentSnapshot; inboundText: string; config: Config; knowledge: KbDoc[];
+  responsePreference?: AiResponseFormatPreference | null;
   useProvider: boolean; shouldRespond: boolean; logDocId: string; preparedResponseOnly?: boolean; publishedKnowledge?: KbDoc[];
   refreshPublishedKnowledge?: () => Promise<KbDoc[]>;
 }) {
   const { tenantId, chatId, messageId, config, fence } = input, context = { tenantId, chatId, messageId };
   const valid = () => adminDb.runTransaction(tx => readMatchingRelationshipFenceTarget(tx, fence), { readOnly: true });
   if (!await valid()) return { decision: "skip" as const, reason: "relationship_context_changed" };
+  const type = String(input.source.get("type") || "text").toLowerCase();
+  const speech = conversationAudioTranscript(input.source.data()!, input.source.createTime);
+  const unheard = type === "audio" && speech?.status !== "ready";
+  const currentPreference = explicitCustomerResponseFormat(input.inboundText);
+  function preferVoice(preference?: AiResponseFormatPreference | null) {
+    return !unheard && input.chat.get("channel") === "whatsapp" && shouldPlanAudioResponse({
+      preference: currentPreference || preference || input.responsePreference || null,
+      voiceReplyEnabled: config.voiceReplyEnabled, voiceReplyMode: config.voiceReplyMode, inboundMessageType: type,
+    });
+  }
   const planRef = relationshipResponsePlanRef(context);
   const previous = await planRef.get();
   let payload: RelationshipResponsePayload;
@@ -43,17 +56,17 @@ export async function handleRelationshipMessage(input: {
       getConversationRuntimeState(tenantId, chatId, undefined, fence),
     ]);
     if (!history.length || !await valid()) return { decision: "skip" as const, reason: "relationship_context_changed" };
-    const conversation = history.map(row => ({ id: row.id, text: boundedConversationText(String(row.get("text") || row.get("aiNormalizedText") || "")),
+    const conversation = history.map(row => ({ id: row.id, text: boundedConversationText(conversationMessageContent(row.data()!, row.createTime)),
       sender: conversationMessageSender(row.get("sender")), deliveryStatus: conversationDeliveryStatus(row.data()!) }));
     const time = (row: DocumentSnapshot) => { const value = row.get("createdAt") || row.get("receivedAt"); return value?.toMillis?.() || (value instanceof Date ? value.getTime() : typeof value === "number" ? value : 0); };
     const previousConfirmed = history.slice(0, -1).reverse().find(row => row.get("sender") === "agent" && ["sent", "delivered", "read"].includes(conversationDeliveryStatus(row.data()!)));
     const hoursSinceLastConfirmedMessage = previousConfirmed && time(input.source) && time(previousConfirmed) ? Math.max(0, Math.floor((time(input.source) - time(previousConfirmed)) / 3_600_000)) : undefined;
-    const turn = classifyConversationTurn(input.inboundText, String(input.source.get("type") || "text"), Boolean(input.source.get("aiNormalizedText")));
+    const turn = classifyConversationTurn(input.inboundText, type, speech?.status === "ready");
     const purchase = /\b(quero|vou|podemos|pode)\s+(comprar|fechar|contratar|agendar|marcar)|\b(reuniao|reunião|falar com.*vendedor)\b/i.test(input.inboundText);
     const human = requestsHumanHandoff(input.inboundText) || purchase || turn.kind === "customer_callback";
     const knowledge = input.knowledge.filter(doc => doc.type !== "catalog");
     let model: ConversationAgentResult | null = null;
-    if (!human && input.useProvider && !["greeting", "relational", "decision_pause"].includes(turn.kind)) {
+    if (!human && !unheard && input.useProvider && !["greeting", "relational", "decision_pause"].includes(turn.kind)) {
       const tenantContext = compileTenantAiContext({ tenantId, agentName: config.agentName, assistantRole: "support", businessSummary: config.businessSummary,
         objective: "Resolver a solicitação atual e encaminhar o que exigir a equipe.", toneOfVoice: config.toneOfVoice, commercialBrain: {}, guardrails: [...config.guardrails, instruction], mandatoryQuestions: [], escalationTopics: config.escalationTopics });
       const result = await runConversationAgent({ ...context, inboundText: input.inboundText, inboundMessageId: messageId,
@@ -67,8 +80,9 @@ export async function handleRelationshipMessage(input: {
       model = result.result;
     }
     if (!await valid()) return { decision: "skip" as const, reason: "relationship_context_changed" };
-    let handoff = human || model?.decision === "handoff" || !model?.responseText && !["greeting", "relational", "decision_pause"].includes(turn.kind);
+    let handoff = human || model?.decision === "handoff" || !unheard && !model?.responseText && !["greeting", "relational", "decision_pause"].includes(turn.kind);
     const draft = handoff ? "Vou encaminhar seu pedido à equipe, com o contexto desta conversa, para ajudar você a continuar."
+      : unheard ? "Não consegui entender o áudio. Pode reenviar ou escrever o trecho principal?"
       : turn.kind === "greeting" ? "Olá! Como posso ajudar?" : turn.kind === "relational" ? "Por nada! Se precisar, estou por aqui."
       : turn.kind === "decision_pause" ? "Tudo bem. Quando quiser, pode retomar por aqui." : model!.responseText!;
     let publishedKnowledge = input.publishedKnowledge || knowledge;
@@ -83,10 +97,20 @@ export async function handleRelationshipMessage(input: {
     if (stalled) handoff = true;
     const response = stalled ? "Vou encaminhar à equipe o que você já explicou, para continuar a análise sem repetir as mesmas orientações." : composed?.text || draft;
     const willSend = input.shouldRespond && !config.responsePaused && config.autonomyMode !== "copilot";
-    const voice = config.voiceReplyEnabled && input.chat.get("channel") === "whatsapp" && (config.voiceReplyMode === "always" || input.source.get("type") === "audio");
+    // Use only customer instructions from the selected support history.
+    let lastPreference: AiResponseFormatPreference | null = null;
+    for (const row of history.slice(0, -1).reverse()) {
+      if (row.get("sender") !== "client") continue;
+      const original = row.data()!;
+      const speech = conversationAudioTranscript(original, row.createTime);
+      const request = speech?.status === "ready" ? speech.text : String(original.text || "");
+      lastPreference = explicitCustomerResponseFormat(request);
+      if (lastPreference) break;
+    }
+    const voice = preferVoice(lastPreference);
     payload = { version: 2, fence, text: clean(response || draft, 1800), decision: handoff ? "handoff" : "respond",
       reason: stalled ? "relationship_stalled_handoff" : handoff ? purchase ? "relationship_sales_handoff" : "relationship_support_handoff" : "relationship_support_response",
-      summary: clean(model?.memorySummary || input.inboundText, 260), provider: model?.provider || "altum_rules", model: model?.model || "relationship_rules_v1",
+      summary: clean(model?.memorySummary || (unheard && (memory?.memorySummary || memory?.summary)) || input.inboundText, 260), provider: model?.provider || "altum_rules", model: model?.model || "relationship_rules_v1",
       inputTokens: model?.inputTokens || 0, outputTokens: model?.outputTokens || 0, estimatedCostUsd: model?.estimatedCostUsd || 0,
       delivery: { mode: !willSend ? "copilot" : voice && !handoff ? "voice" : "text", agentName: config.agentName,
         ...(willSend && voice && !handoff ? { voice: config.voiceReplyVoice, maxChars: config.voiceReplyMaxChars } : {}) } };
@@ -110,11 +134,10 @@ export async function handleRelationshipMessage(input: {
     return (await resumeHandlerEffects(context))!;
   }
   if (sending) {
-    const voice = payload.delivery ? payload.delivery.mode === "voice" : config.voiceReplyEnabled && input.chat.get("channel") === "whatsapp" && (config.voiceReplyMode === "always" || input.source.get("type") === "audio");
+    const voice = payload.delivery ? payload.delivery.mode === "voice" : preferVoice();
     const delivery = { ...context, sourceMessageId: messageId, relationshipFence: fence, text: payload.text, agentName: payload.delivery?.agentName || config.agentName };
     if (voice) {
-      try { await deliverAiConversationVoice({ ...delivery, voice: payload.delivery?.voice || config.voiceReplyVoice, maxChars: payload.delivery?.maxChars || config.voiceReplyMaxChars }); }
-      catch (error) { if (!(error instanceof AiVoicePreparationError)) throw error; await deliverAiConversationText({ ...delivery, slot: "primary" }); }
+      await deliverAiVoiceTurn({ ...delivery, voice: payload.delivery?.voice || config.voiceReplyVoice, maxChars: payload.delivery?.maxChars || config.voiceReplyMaxChars });
     } else await deliverAiConversationText({ ...delivery, slot: "primary" });
   }
   await completeHandlerEffects({ ...context, result: { decision, reason: sending ? payload.reason : "relationship_suggestion_only" }, effects });

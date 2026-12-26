@@ -1,19 +1,31 @@
 import test, { before, after, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
+import { qaWaveBuffer } from "./fixtures/audio-wave.mts";
 import { randomUUID } from "node:crypto";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 Object.assign(process.env, { FIREBASE_PROJECT_ID: "demo-altum-qa-lab", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-altum-qa-lab", GCLOUD_PROJECT: "demo-altum-qa-lab", FIRESTORE_EMULATOR_HOST: "127.0.0.1:8080", FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099", FIREBASE_SERVICE_ACCOUNT_KEY: "", FIREBASE_CLIENT_EMAIL: "", FIREBASE_PRIVATE_KEY: "", GOOGLE_APPLICATION_CREDENTIALS: "", OPENAI_API_KEY: "synthetic-local-provider", ALTUM_CRM_SEMANTIC_ENABLED: "0" });
 const originalFetch = globalThis.fetch;
 const prompts: string[] = [];
+let transcriptions = 0, audioResult = "[ruído] [inaudível]", speechAttempts = 0;
+const whatsapp: string[] = [];
 let beforeProviderResponse: (() => Promise<void>) | null = null;
 globalThis.fetch = async (request, options) => {
   const url = new URL(request instanceof Request ? request.url : String(request));
   if (["127.0.0.1", "localhost"].includes(url.hostname)) return originalFetch(request, options);
+  if (url.hostname === "graph.facebook.com") {
+    assert.match(url.pathname, /\/qa-only-number\/messages$/);
+    const data = JSON.parse(String(options?.body));
+    assert.equal(data.type, "text");
+    whatsapp.push(data.text.body);
+    return Response.json({ messages: [{ id: "wamid.qa.ack." + whatsapp.length }] });
+  }
+  if (url.pathname === "/v1/audio/speech") { speechAttempts++; throw Error("voice disabled by customer"); }
   assert.equal(url.hostname, "api.openai.com", "Only simulated AI endpoints are allowed");
+  if (url.pathname === "/v1/audio/transcriptions") { transcriptions++; return Response.json({ text: audioResult }); }
   if (url.pathname === "/v1/embeddings") return Response.json({ data: [{ embedding: Array(64).fill(0.1) }], usage: { prompt_tokens: 5, total_tokens: 5 } });
   assert.equal(url.pathname, "/v1/chat/completions"); prompts.push(String(options?.body)); await beforeProviderResponse?.();
   return Response.json({ choices: [{ message: { content: JSON.stringify({ decision: "respond", reason: "Ajudar com o acesso", confidence: 0.95,
-    responseText: "Na tela de entrada, escolha recuperar acesso e confira sua caixa de e-mail. Qual aviso aparece na tela?",
+    responseText: audioResult.includes("Ainda não chegou") ? "Confira também a pasta de spam do seu e-mail." : "Na tela de entrada, escolha recuperar acesso e confira sua caixa de e-mail. Qual aviso aparece na tela?",
     nextAction: "resolver_acesso", memorySummary: "Cliente precisa recuperar o acesso e conferir o aviso da tela.",
     extractedFields: { budgetBand: "DADO_COMERCIAL_INDESEJADO" }, pipelineStage: "ganho" }) } }], usage: { prompt_tokens: 100, completion_tokens: 40 } });
 };
@@ -26,6 +38,7 @@ const { enqueueIncomingMessageJob, processAiJobNow } = await import("../lib/serv
 const { relationshipResponsePlanRef, recoverRelationshipResponsePlan, recoverPendingRelationshipResponses } = await import("../lib/server/ai/relationship-plan.ts");
 const { CONVERSATION_TURN_COLLECTION, getConversationTurnDocId } = await import("../lib/server/ai/turn-coordinator.ts");
 const { getSelectedConversationRuntimeDocId, getConversationRuntimeDocId, getLeadMemoryDocId } = await import("../lib/server/ai/runtime-state.ts");
+const { processConversationCommercialObservationJobs } = await import("../lib/server/crm/conversation-observation-queue.ts");
 const { getChatStateDocId } = await import("../lib/server/chat-state-identity.ts");
 const { commitInboundMessageEnrichment } = await import("../lib/server/ai/inbound-enrichment-write.ts");
 const { readRelationshipSuggestion } = await import("../lib/server/ai/relationship-suggestion.ts");
@@ -42,7 +55,7 @@ before(async () => {
 afterEach(() => { beforeProviderResponse = null; });
 after(async () => {
   globalThis.fetch = originalFetch;
-  for (const collection of ["users", "tenant_users", "tenants", "tenant_entitlements", "tenant_settings", "contacts", "leads", "chats", "messages", "chat_outbound_jobs", "chat_outbound_locks", "chat_state", "ai_conversation_state", "ai_lead_memory", "ai_relationship_turns", "lead_tasks", "jobs", "ai_logs", "ai_queue_metrics", "audit_logs", "tenant_usage_monthly", "ai_usage_ledger", "ai_usage_monthly", "ai_conversation_turns", "conversation_turns", "notifications"])
+  for (const collection of ["users", "tenant_users", "tenants", "tenant_entitlements", "tenant_settings", "contacts", "leads", "chats", "messages", "chat_outbound_jobs", "chat_outbound_locks", "chat_state", "ai_conversation_state", "ai_lead_memory", "ai_relationship_turns", "lead_tasks", "jobs", "ai_logs", "crm_observation_jobs", "crm_conversation_observations", "ai_queue_metrics", "audit_logs", "tenant_usage_monthly", "ai_usage_ledger", "ai_usage_monthly", "ai_conversation_turns", "conversation_turns", "notifications"])
     for (const doc of (await adminDb.collection(collection).where("tenantId", "==", tenantId).get()).docs) await adminDb.recursiveDelete(doc.ref);
   await adminDb.terminate();
 });
@@ -132,6 +145,116 @@ async function interruptPreparedResponse(f: Awaited<ReturnType<typeof fixture>>)
   assert.equal((await plan.get()).get("recoveryStatus"), "pending");
   return { plan, root, run: run! };
 }
+
+async function voiceSource(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.source.update({ type: "audio", text: "", mediaUrl: "data:audio/wav;base64," + qaWaveBuffer().toString("base64") });
+}
+
+test("support asks for just the missing audio without making up an answer, handing off or editing a sale", async () => {
+  const f = await fixture(), before = await f.lead.get(), count = prompts.length, calls = transcriptions;
+  await voiceSource(f);
+  const { result } = await runAgent(f);
+  assert.equal(result?.ok, true);
+  assert.equal(transcriptions, calls + 1);
+  assert.equal(prompts.length, count);
+  const sent = await outgoing(f.chat.id);
+  assert.equal(sent.size, 1);
+  assert.match(sent.docs[0].get("text"), /reenviar|escrever/);
+  assert.ok((await f.lead.get()).updateTime!.isEqual(before.updateTime!));
+  assert.notEqual((await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, f.chat.id)).get()).get("handoffQueueActive"), true);
+});
+
+test("a paused or human-owned chat blocks transcription before opening media", async () => {
+  for (const state of [{ aiEnabled: false }, { aiEnabled: true, humanOwnerUserId: userId }, { aiEnabled: true, pausedUntil: new Date(Date.now() + 60000) }]) {
+    const f = await fixture(), calls = transcriptions;
+    await voiceSource(f);
+    await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, f.chat.id)).set({ tenantId, chatId: f.chat.id, ...state });
+    const result = await handleIncomingMessage({ tenantId, chatId: f.chat.id, messageId: f.source.id });
+    assert.match(result.reason, /chat_ai_paused|human_takeover_active/);
+    assert.equal(transcriptions, calls);
+    assert.equal((await f.source.get()).get("aiMediaWriteToken"), undefined);
+    assert.equal((await outgoing(f.chat.id)).size, 0);
+  }
+});
+
+for (const mode of ["automatic", "copilot", "paused"] as const) {
+  test("an unclear sales audio never executes an earlier purchase or qualifies the buyer in " + mode, async () => {
+    const f = await fixture(), settings = adminDb.collection("tenant_settings").doc(tenantId);
+    const before = await f.lead.get(), count = prompts.length;
+    const chat = adminDb.collection("chats").doc(f.chat.id + "_sales");
+    await chat.set({ tenantId, channel: "site_chat", status: "open", leadId: f.lead.id, contactId: f.contact.id });
+    await adminDb.collection("messages").doc().set({ tenantId, chatId: chat.id, leadId: f.lead.id, sender: "client",
+      type: "text", text: "Quero fechar a compra", createdAt: FieldValue.serverTimestamp() });
+    const source = adminDb.collection("messages").doc();
+    await source.set({ tenantId, chatId: chat.id, leadId: f.lead.id, sender: "client", type: "audio", text: "",
+      mediaUrl: "data:audio/wav;base64," + qaWaveBuffer().toString("base64"), createdAt: FieldValue.serverTimestamp() });
+    if (mode === "copilot") await settings.update({ "ai.operatingProfile.autonomyMode": "copilot" });
+    if (mode === "paused") await settings.update({ "ai.responsePaused": true });
+    try {
+      const { result } = await runAgent({ ...f, chat, source });
+      assert.equal(result?.ok, true);
+      assert.equal((await source.get()).get("aiMediaProcessError"), "audio_transcription_low_clarity");
+      assert.equal(prompts.length, count);
+      const sent = await outgoing(chat.id);
+      assert.equal(sent.size, mode === "automatic" ? 1 : 0);
+      if (sent.size) assert.match(sent.docs[0].get("text"), /reenviar|escrever/);
+      const observations = await adminDb.collection("crm_observation_jobs").where("tenantId", "==", tenantId).where("chatId", "==", chat.id).get();
+      assert.ok(observations.size >= 1);
+      for (const job of observations.docs) {
+        await processConversationCommercialObservationJobs({ jobId: job.id, limit: 1 });
+        assert.equal((await job.ref.get()).get("receipt.reason"), "audio_transcript_unavailable");
+      }
+      assert.deepEqual((await f.lead.get()).data(), before.data());
+      assert.ok((await f.lead.get()).updateTime!.isEqual(before.updateTime!));
+    } finally {
+      if (mode !== "automatic") await settings.update({ "ai.operatingProfile.autonomyMode": FieldValue.delete(), "ai.responsePaused": FieldValue.delete() });
+    }
+  });
+}
+
+test("WhatsApp pilot accepts only its own chat, asks once about noise and honors an earlier written reply request", async () => {
+  const allowed = await fixture(), other = await fixture(), settings = adminDb.collection("tenant_settings").doc(tenantId);
+  const channelId = tenantId + "_voice", calls = transcriptions, count = prompts.length;
+  const config = (await settings.get()).get("ai");
+  const channel = adminDb.collection("tenant_channels").doc(channelId);
+  await channel.set({ tenantId, type: "whatsapp", provider: "meta_whatsapp", status: "active",
+    phoneNumberId: "qa-only-number", accessToken: "fictional" });
+  for (const f of [allowed, other]) {
+    await f.chat.update({ channelId, channel: "whatsapp", contactPhone: "5511000000085", lastClientMessageAt: new Date() });
+    await voiceSource(f);
+  }
+  await settings.update({ "ai.testOnly": true, "ai.rollout.exclusiveTest": { tenantId, chatIds: [allowed.chat.id] },
+    "ai.voiceReplyEnabled": true, "ai.voiceReplyMode": "always" });
+  try {
+    const blocked = await handleIncomingMessage({ tenantId, chatId: other.chat.id, messageId: other.source.id });
+    assert.equal(blocked.reason, "conversation_rollout_outside_test_scope");
+    assert.equal(transcriptions, calls);
+    assert.equal((await outgoing(other.chat.id)).size, 0);
+    assert.equal((await runAgent(allowed)).result?.ok, true);
+    assert.equal(transcriptions, calls + 1);
+    assert.equal(prompts.length, count);
+    assert.equal(whatsapp.length, 1);
+    assert.match(whatsapp[0], /reenviar|escrever/);
+    for (const phrase of ["Não consigo ouvir agora, responda por escrito. Como recupero o acesso?", "Ainda não chegou o e-mail, o que faço?"]) {
+      audioResult = phrase;
+      const source = adminDb.collection("messages").doc();
+      await source.set({ tenantId, chatId: allowed.chat.id, leadId: allowed.lead.id, sender: "client", type: "audio", text: "",
+        mediaUrl: "data:audio/wav;base64," + qaWaveBuffer().toString("base64"), createdAt: FieldValue.serverTimestamp() });
+      assert.equal((await runAgent({ ...allowed, source })).result?.ok, true);
+    }
+    assert.equal(transcriptions, calls + 3);
+    assert.equal(prompts.length, count + 2);
+    assert.match(prompts.at(-1)!, /responda por escrito/);
+    assert.doesNotMatch(prompts.at(-1)!, /PRIVATE_PREVIOUS_PURCHASE/);
+    assert.equal(whatsapp.length, 3);
+    assert.equal(speechAttempts, 0);
+    assert.equal((await outgoing(other.chat.id)).size, 0);
+  } finally {
+    audioResult = "[ruído] [inaudível]";
+    await settings.update({ ai: config });
+    await channel.delete();
+  }
+});
 
 test("the real queued agent answers support with isolated memory and no commercial mutations", async () => {
   const f = await fixture(), count = prompts.length, before = await f.lead.get(), memoryBefore = await f.saleMemory.get(), runtimeBefore = await f.legacyRuntime.get();

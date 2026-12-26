@@ -2,7 +2,7 @@ import { inflateSync } from "node:zlib";
 import type { ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
 import type { ConversationRelationshipFence } from "@/lib/server/crm/conversation-relationship-context";
 import { loadInboundEnrichmentSource, commitInboundMessageEnrichment } from "@/lib/server/ai/inbound-enrichment-write";
-import { hasCurrentInboundEnrichment } from "@/lib/server/ai/inbound-enrichment-source";
+import { hasCurrentInboundEnrichment, hasSpeechContent } from "@/lib/server/ai/inbound-enrichment-source";
 import { STORED_CUSTOMER_CONTENT_LIMIT, boundedCustomerContent } from "./customer-content";
 import { captureMessageMediaSource, assertMessageMediaSource, writeMessageMediaReference, assertMediaPathScope, MessageMediaSourceChanged, type MessageMediaSource } from "@/lib/server/message-media-source";
 import { findFirebaseStorageFile, saveChatMediaBuffer } from "@/lib/server/firebase-storage";
@@ -125,7 +125,10 @@ function extensionFromMimeType(mimeType: string) {
   if (normalized.includes("webp")) return "webp";
   if (normalized.includes("gif")) return "gif";
   if (normalized.includes("ogg")) return "ogg";
-  if (normalized.includes("mpeg")) return "mp3";
+  if (normalized.includes("mpeg") || normalized.includes("mp3")) return "mp3";
+  if (normalized.includes("m4a")) return "m4a";
+  if (normalized.includes("flac")) return "flac";
+  if (normalized.includes("webm")) return "webm";
   if (normalized.includes("wav")) return "wav";
   if (normalized.includes("mp4")) return "mp4";
   if (normalized.includes("pdf")) return "pdf";
@@ -335,9 +338,8 @@ async function transcribeAudio(buffer: Buffer, contentType: string) {
   if (!apiKey) throw new Error("audio_transcription_provider_unavailable");
 
   const form = new FormData();
-  const extension =
-    contentType.includes("mpeg") ? "mp3" : contentType.includes("ogg") ? "ogg" : contentType.includes("wav") ? "wav" : "webm";
-  form.append("file", new Blob([new Uint8Array(buffer)], { type: contentType }), `audio.${extension}`);
+  const extension = extensionFromMimeType(contentType.split(";")[0]);
+  form.append("file", new Blob([new Uint8Array(buffer)], { type: contentType }), `audio.${extension === "bin" ? "webm" : extension}`);
   form.append("model", cleanText(process.env.OPENAI_TRANSCRIPTION_MODEL, 80) || "gpt-4o-mini-transcribe");
   form.append("language", "pt");
   form.append("response_format", "json");
@@ -359,13 +361,6 @@ async function transcribeAudio(buffer: Buffer, contentType: string) {
   const transcript = cleanText(payload.text, STORED_CUSTOMER_CONTENT_LIMIT);
   if (!transcript) throw new Error("audio_transcription_empty");
   return transcript;
-}
-
-function hasWeakTranscription(text: string) {
-  const normalized = cleanText(text, 400);
-  // A short answer such as "Tamanho GG" can be complete after a long pause.
-  // Duration and word count alone are not evidence of transcription failure.
-  return !/[\p{L}\p{N}]/u.test(normalized) || /^\s*[\[(](?:inaud[ií]vel|incompreens[ií]vel|sem fala|sil[eê]ncio)[\])][.!\s]*$/i.test(normalized);
 }
 
 async function analyzeImage(buffer: Buffer, contentType: string): Promise<InboundVisualAnalysis | null> {
@@ -603,7 +598,8 @@ export async function enrichInboundMessageForAgent(input: {
   if (!source) return contextChanged();
   const existingNormalized = cleanText(input.message.aiNormalizedText, STORED_CUSTOMER_CONTENT_LIMIT);
   const legacyAudioCut = type === "audio" && existingNormalized.length === 1400 && input.message.aiMediaContentVersion !== 2;
-  if (existingNormalized && !legacyAudioCut && !input.message.aiMediaProcessError && hasCurrentInboundEnrichment(input.message, source.createTime)) {
+  const validAudio = type !== "audio" || (hasSpeechContent(existingNormalized) && String(input.message.aiMultimodalSummary || "").startsWith("Audio transcrito:"));
+  if (existingNormalized && validAudio && !legacyAudioCut && !input.message.aiMediaProcessError && hasCurrentInboundEnrichment(input.message, source.createTime)) {
     return {
       normalizedText: existingNormalized,
       summary: boundedCustomerContent(input.message.aiMultimodalSummary, 2400) || null,
@@ -623,7 +619,7 @@ export async function enrichInboundMessageForAgent(input: {
     if (type === "audio") {
       const { buffer, contentType } = await resolveInboundMedia(input);
       const transcription = await transcribeAudio(buffer, contentType);
-      const lowClarity = hasWeakTranscription(transcription);
+      const lowClarity = !hasSpeechContent(transcription);
       if (lowClarity) {
         mediaProcessError = "audio_transcription_low_clarity";
         summary = "[Audio recebido com baixa clareza de transcricao]";
@@ -701,6 +697,8 @@ export async function enrichInboundMessageForAgent(input: {
 
     const saved = await commitInboundMessageEnrichment({ ...input, source, patch: {
         aiNormalizedText: fallback,
+        aiMultimodalSummary: null,
+        aiVisualAnalysis: null,
         aiMediaProcessError: error instanceof Error ? cleanText(error.message, 220) : "media_processing_failed",
       } });
     if (!saved.applied) return contextChanged();

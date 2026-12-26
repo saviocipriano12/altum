@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { measureAltumSpeechDuration, normalizeVoice } from "../lib/server/ai/voice";
+import { measureAltumSpeechDuration, normalizeVoice, prepareAltumVoiceReplyText, voiceReplyWrittenCompanion } from "../lib/server/ai/voice";
 import { OTHER_AI_VOICES, RECOMMENDED_AI_VOICES } from "../lib/ai-voice-options";
 
 test("voz da IA parte de uma fonte sem perdas e gera saidas separadas para WhatsApp e navegador", async () => {
@@ -60,4 +60,26 @@ test("as vozes que o painel oferece correspondem às aceitas pelo gerador", asyn
   assert.match(pageSource, /RECOMMENDED_AI_VOICES\.map/);
   assert.match(pageSource, /OTHER_AI_VOICES\.map/);
   assert.match(pageSource, /voice: selectedVoice.id/);
+});
+
+test("fala preços em reais e centavos sem desmontar datas, palavras ou referências", () => {
+  assert.equal(prepareAltumVoiceReplyText("Pré-venda na terça-feira - AB-123 por R$ 1.299,90."),
+    "Pré-venda na terça-feira. AB-123 por 1299 reais e 90 centavos.");
+  assert.equal(prepareAltumVoiceReplyText("R$ 1,01, R$ 0,50 e R$ 12.00!"), "1 real e 1 centavo, 50 centavos e 12 reais!");
+  assert.equal(prepareAltumVoiceReplyText("R$ 1.000,00 ou R$ 0,00."), "1000 reais ou 0 reais.");
+});
+
+test("a nota de voz curta respeita o limite e mantém condições completas por escrito", () => {
+  const condition = "O desconto não vale " + "para este produto ".repeat(26) + "sem autorização.";
+  const full = "O prazo é terça-feira. " + condition;
+  for (const text of [full, condition]) {
+    const spoken = prepareAltumVoiceReplyText(text, 260);
+    assert.ok(spoken.length <= 260);
+    assert.equal(prepareAltumVoiceReplyText(spoken, 260), spoken);
+    assert.doesNotMatch(spoken, /desconto/);
+    assert.match(spoken, /por escrito/);
+    assert.equal(voiceReplyWrittenCompanion(text, 260), text);
+  }
+  assert.match(prepareAltumVoiceReplyText(full, 260), /^O prazo é terça-feira\./);
+  assert.doesNotMatch(prepareAltumVoiceReplyText("Confira em HTTPS://example.invalid/product"), /https|example/i);
 });

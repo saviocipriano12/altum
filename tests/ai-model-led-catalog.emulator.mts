@@ -14,7 +14,8 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
   const tenantId = `${id}_tenant`, connectionId = `${id}_connection`, store = `${id.replaceAll("_", "-")}.myshopify.com`;
   process.env.SHOPIFY_LIVE_CATALOG_STORES = store;
   const { adminDb: db } = await import("../app/lib/server/firebase-admin.ts");
-  const { lookupConversationCatalog } = await import("../lib/server/commerce/conversation-catalog.ts");
+  const { lookupConversationCatalog, saveConversationCatalogInterest } = await import("../lib/server/commerce/conversation-catalog.ts");
+  let guided = false;
   const { allTenantModules } = await import("../lib/tenant-entitlements.ts");
   const { storeCommerceCredentials } = await import("../lib/server/commerce/registry.ts");
   const fetchBefore = globalThis.fetch, dnsBefore = dns.lookup;
@@ -30,7 +31,8 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
       id: "gid://shopify/ProductVariant/9011", product: { id: "gid://shopify/Product/901", status: "ACTIVE", options: [{ name: "Tamanho" }],
         media: { pageInfo: { hasNextPage: false }, nodes: [{ id: "gid://shopify/MediaImage/800", image: { url: "https://fictional.invalid/photo.jpg" } }] } },
       media: { pageInfo: { hasNextPage: false }, nodes: [] } } } });
-    if (!body.variables.query) assert.equal(body.variables.id, "gid://shopify/Product/901", "continuation reads the authorized product, never a query from conversational filler");
+    if (guided) assert.ok(["gid://shopify/Product/901", "gid://shopify/Product/902"].includes(body.variables.id) || body.variables.query === "status:active");
+    else if (!body.variables.query) assert.equal(body.variables.id, "gid://shopify/Product/901", "continuation reads the authorized product, never a query from conversational filler");
     else assert.equal(body.variables.query, "status:active", "browse reads one bounded active catalog sample without guessed product names");
     const product = {
       id: "gid://shopify/Product/901", title: "Camisa Aurora preta", status: "ACTIVE", onlineStoreUrl: "https://fictional.invalid/products/aurora",
@@ -39,6 +41,15 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
         availableForSale: true, inventoryQuantity: 3, sellableOnlineQuantity: 3, inventoryPolicy: "DENY",
       })) },
     };
+    if (guided) {
+      const nodes = ["Aurora", "Horizonte", "Polo", "Luxo"].map((name, i) => ({ ...product,
+        id: "gid://shopify/Product/" + (901+i), title: name, onlineStoreUrl: "https://fictional.invalid/products/" + name.toLowerCase(),
+        description: ["Gola redonda", "Gola redonda, tecido respirável", "Gola polo", "Gola redonda"][i],
+        variants: { ...product.variants, nodes: product.variants.nodes.map((v, j) => ({ ...v,
+          id: "gid://shopify/ProductVariant/" + (9010 + i*10 + j), price: ["149.90","169.90","99.00","210.00"][i] })) } }));
+      return Response.json({ data: { shop: { currencyCode: "BRL" }, ...(body.variables.query
+        ? { products: { pageInfo: { hasNextPage: false }, nodes: nodes.reverse() } } : { product: nodes.find(p => p.id === body.variables.id) }) } });
+    }
     return Response.json({ data: { shop: { currencyCode: "BRL" }, ...(body.variables.query
       ? { products: { pageInfo: { hasNextPage: false }, nodes: [product] } } : { product }) } });
   };
@@ -91,6 +102,44 @@ test("interpreted continuation rechecks the bound selection; corrections, privac
     assert.equal(browse?.context?.selection.Tamanho, "GG"); assert.equal(browse?.variantId, "gid://shopify/ProductVariant/9012");
     assert.match(browse!.responseText, /169,90/);
     assert.equal(requests.at(-1)?.query, "status:active");
+    guided = true;
+    const chat = db.collection("chats").doc(base.chatId), lead = db.collection("leads").doc(base.leadId);
+    refs.push(chat, lead);
+    await chat.set({tenantId, leadId: base.leadId, commercialContext: {mode:"opportunity", id:context.commercialSelectionId, leadId:base.leadId}});
+    await lead.set({tenantId, stage:"captado"});
+    const transcript: {sender:string; text:string; deliveryStatus?:string}[] = [];
+    const step = async (inboundText: string, options = {}) => {
+      const saved = (await chat.get()).get("commerceConversationContext");
+      const turn = await lookupConversationCatalog({...base, context:saved, inboundText, previousMessages:transcript, ...options});
+      assert.ok(turn, inboundText);
+      await saveConversationCatalogInterest({...base, messageId:"turn"+transcript.length, turn, allowCrmWrite:true});
+      transcript.push({sender:"client",text:inboundText}, {sender:"agent",text:turn.responseText,deliveryStatus:"delivered"});
+      assert.equal((await lead.get()).get("stage"),"captado");
+      return turn;
+    };
+    const firstOptions = await step("É pro meu pai, até 180, sem polo. Ele usa G.", {requestedSize:"G", browse:{evidence:"pro meu pai",confidence:0.99}});
+    assert.deepEqual(firstOptions.context?.pendingProducts?.map(item=>item.name),["Aurora","Horizonte"]);
+    assert.match(firstOptions.responseText,/149,90.*\n.*169,90/);
+    const advice = await step("Pra usar no calor, qual você pegaria?");
+    assert.match(advice.responseText,/Horizonte/);
+    assert.equal((await lead.get()).get("commerceInterest"),undefined);
+    await chat.update({"commerceConversationContext.updatedAt":new Date(Date.now()-3*86400000).toISOString()});
+    const delivery = await step("Gostei da segunda. Entrega até segunda?");
+    assert.equal(delivery.context?.productName,"Horizonte");
+    assert.match(delivery.responseText,/não consigo confirmar/);
+    const subtotal = await step("Não quero a segunda, quero 2 da primeira. Cabe nos 180?");
+    assert.equal(subtotal.context?.productName,"Aurora");
+    assert.match(subtotal.responseText,/299,80.*119,80/);
+    assert.ok(!subtotal.verifiedUrls?.length);
+    const link = await step("Então uma só. Foto não, manda o link.");
+    assert.deepEqual(link.verifiedUrls,["https://fictional.invalid/products/aurora?variant=9011"]);
+    assert.match(link.responseText,/prazo/);
+    assert.ok(!link.catalogMedia);
+    const correctedLink = await step("Não, eu tinha dito GG.");
+    assert.deepEqual(correctedLink.verifiedUrls,["https://fictional.invalid/products/aurora?variant=9012"]);
+    assert.equal((await lead.get()).get("commerceInterest.variantId"),"gid://shopify/ProductVariant/9012");
+    for (const event of (await lead.collection("events").get()).docs) refs.push(event.ref);
+    console.log("Simulação local com catálogo fictício", JSON.stringify(transcript));
     assert.equal((await db.collection("chat_outbound_jobs").where("tenantId", "==", tenantId).get()).size, 0);
   } finally {
     globalThis.fetch = fetchBefore; dns.lookup = dnsBefore; syncBuiltinESMExports();

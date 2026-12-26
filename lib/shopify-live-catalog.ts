@@ -1,3 +1,4 @@
+import { matchesCatalogAudience, shopifyAudienceSearchClause } from "./catalog-product-audience";
 // Pure, read-only contract shared by provider, diagnostics and future AI tools.
 export type LiveCatalogVariant = {
   id: string;
@@ -81,7 +82,8 @@ export function buildShopifyCatalogSearch(value: string) {
   const spellings: Record<string, string> = { atletico: "Atlético", gremio: "Grêmio", sao: "São", america: "América", olimpico: "Olímpico" };
   return `status:active AND (${terms.map((term) => {
     const plain = term.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-    if (/^(masculin[oa]|feminin[oa])$/.test(plain)) return `title:${plain.slice(0, -1)}*`;
+    const audience = shopifyAudienceSearchClause(plain);
+    if (audience) return audience;
     const accented = spellings[plain];
     return accented
       ? `(title:${plain}* OR title:${accented}*)` : `title:${term.slice(0, 60)}*`;
@@ -183,7 +185,9 @@ export async function queryShopifyLiveCatalog(
       shop { currencyCode primaryDomain { url } }
       products(first: 6, query: $query) { pageInfo { hasNextPage } nodes { ${SHOPIFY_LIVE_PRODUCT_FIELDS} } }
     }`, { query: input.browse === true ? "status:active" : buildShopifyCatalogSearch((input.query || "").slice(0, 300)) });
-    return normalizeShopifyLiveCatalog(data, input.connectionId, new Date().toISOString());
+    const catalog = normalizeShopifyLiveCatalog(data, input.connectionId, new Date().toISOString());
+    if (!input.browse && input.query) catalog.products = catalog.products.filter(product => matchesCatalogAudience(product, input.query!));
+    return catalog;
   }
 
   const data = record(await request(SHOPIFY_EXACT_LIVE_PRODUCT_QUERY, { id: productId, cursor: null }));

@@ -72,3 +72,24 @@ test("insufficient cumulative balance never reaches the transport", async () => 
   await assert.rejects(executeBudgetedEvaluationCall(input(), { ledger, transport, apiKey: "fake" }), /insuficiente/);
   assert.equal(calls, 0);
 }));
+
+test("pilot model uses the existing reserve and refuses oversize input before a call", async () => fixture(async ledger => {
+  const item=developmentCorpus().find(t=>t.scenario.id==="shop-product-direct-link")!;
+  const pilot={...input(),caseId:item.scenario.id,caseHash:corpusCaseHash(item),serviceProfile:"full" as const,modelLedConversation:true};
+  let calls=0;
+  const transport: typeof fetch=async (_,o)=>{
+    calls++;
+    const body=JSON.parse(String(o?.body));
+    assert.equal(body.model,"gpt-5.4-2026-03-05");
+    assert.equal(body.store,false);
+    assert.equal(ledger.snapshot().committedMicrousd,268260);
+    return Response.json({id:"chatcmpl-pilot",model:body.model,usage:{prompt_tokens:100,completion_tokens:20},choices:[]});
+  };
+  const context={ledger,transport,apiKey:"synthetic"};
+  await assert.rejects(executeBudgetedEvaluationCall({...pilot,messages:[{role:"user",content:"x".repeat(65536)}]},context),/limite local/);
+  assert.equal(calls,0);
+  const result=await executeBudgetedEvaluationCall(pilot,context);
+  assert.equal(result.receipt.chargedUpperBoundMicrousd,550);
+  assert.equal(result.balance.outstanding,0);
+  assert.equal(calls,1);
+}));

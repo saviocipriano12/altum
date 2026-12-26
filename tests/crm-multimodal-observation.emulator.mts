@@ -43,9 +43,12 @@ async function fixture(type = "audio") {
 
 test("late transcription reopens a completed observation and fills factual CRM fields with audio evidence", async () => {
   const f = await fixture();
+  const before = await f.lead.get();
   const initial = await enqueue(f.input);
   assert.equal((await processJobs({ jobId: initial.jobId })).results[0]?.status, "completed");
-  assert.equal((await f.lead.get()).data()?.customFields?.orcamento, undefined);
+  assert.ok((await f.lead.get()).updateTime!.isEqual(before.updateTime!));
+  assert.equal((await f.lead.collection("events").get()).size, 0);
+  assert.equal((await adminDb.collection("crm_observation_jobs").doc(initial.jobId).get()).get("receipt.reason"), "audio_transcript_unavailable");
   assert.equal((await f.enrich({ aiNormalizedText: "Meu orçamento é R$ 7.000 reais. Minha cidade é Recife", aiMediaProcessError: null })).applied, true);
   const job = adminDb.collection("crm_observation_jobs").doc(jobId(tenantId, f.message.id));
   assert.equal((await job.get()).data()?.status, "ready");
@@ -72,8 +75,15 @@ test("late transcription reopens a completed observation and fills factual CRM f
   assert.equal((await processJobs({ jobId: job.id })).results[0]?.status, "skipped");
   assert.equal((await f.lead.collection("events").get()).size, eventCount);
   const versions = await f.lead.collection("events").where("type", "==", "crm_conversation_observed").get();
-  assert.equal(versions.size, 2);
-  assert.equal(new Set(versions.docs.map(doc => doc.data().sourceRevision)).size, 2);
+  // The raw attachment is not a commercial fact. Each proven interpretation
+  // still gets a distinct, idempotent revision of its own.
+  assert.equal(versions.size, 1);
+  assert.equal(versions.docs[0].get("sourceRevision"), transcript.updateTime!.seconds + ":" + transcript.updateTime!.nanoseconds);
+  assert.ok((await f.enrich({ aiNormalizedText: "Minha cidade é Recife. O orçamento é R$ 7.000 reais.", aiMediaProcessError: null })).applied);
+  assert.equal((await processJobs({ jobId: job.id })).results[0]?.status, "completed");
+  const revised = await f.lead.collection("events").where("type", "==", "crm_conversation_observed").get();
+  assert.equal(revised.size, 2);
+  assert.equal(new Set(revised.docs.map(doc => doc.get("sourceRevision"))).size, 2);
 });
 
 test("human qualification survives the asynchronous transcription", async () => {

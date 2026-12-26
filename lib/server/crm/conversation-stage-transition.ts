@@ -41,7 +41,7 @@ async function authority(tx: FirebaseFirestore.Transaction, row: FirebaseFiresto
       conversationStageTransitionId(fence) !== id || ![row.sourceEventId, row.previousStage, row.nextStage].every(isContactRecordId) ||
       conversationStageSourceFingerprint(fence, row.previousStage, row.nextStage, row.pipelineVersion) !== row.sourceFingerprint) throw new Error("CRM_STAGE_CONVERSATION_PROTOCOL_INVALID");
   if (!await matchesConversationCommercialFence(tx, fence)) throw new Error("CRM_STAGE_CONVERSATION_CONTEXT_CHANGED");
-  const [leadSnap, event, pipeline] = await Promise.all([
+  const [leadSnap, event, pipeline, entitlement, tenant] = await Promise.all([
     tx.get(adminDb.collection("leads").doc(row.leadId)),
     tx.get(adminDb.collection("leads").doc(row.leadId).collection("events").doc(row.sourceEventId)),
     loadTenantPipelineInTransaction(tx, row.tenantId),
@@ -56,8 +56,11 @@ async function authority(tx: FirebaseFirestore.Transaction, row: FirebaseFiresto
       !source || source.tenantId !== row.tenantId || source.stageTransitionId !== id || source.evidenceMessageId !== fence.messageId ||
       source.previousStage !== row.previousStage || source.nextStage !== row.nextStage) throw new Error("CRM_STAGE_CONVERSATION_AUTHORITY_CHANGED");
   try {
-    await assertTenantModule(row.tenantId, "crm");
-    if (await isTenantBillingBlocked(row.tenantId)) throw new Error("CRM_STAGE_CONVERSATION_TENANT_BLOCKED");
+    // A dependency (e.g. automation) can imply CRM for older plans. Never
+    // let it override an explicit revocation while consuming a queued effect.
+    if (entitlement.get("modules.crm") === false) throw new Error("CRM_STAGE_CONVERSATION_MODULE_REVOKED");
+    await assertTenantModule(row.tenantId, "crm", tx);
+    if (await isTenantBillingBlocked(row.tenantId, async () => tenant)) throw new Error("CRM_STAGE_CONVERSATION_TENANT_BLOCKED");
   } catch (error) {
     if (error instanceof TenantAccessError) throw new Error("CRM_STAGE_CONVERSATION_MODULE_REVOKED");
     throw error;

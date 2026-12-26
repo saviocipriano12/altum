@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { boundedCustomerContent, currentCustomerMessageText, conversationMessageContent, pendingCustomerBurst, validatedCustomerCatalogSize, customerSourceCatalogSize } from "../lib/server/ai/customer-content.ts";
+import { boundedCustomerContent, currentCustomerMessageText, conversationMessageContent, pendingCustomerBurst, validatedCustomerCatalogSize, customerSourceCatalogSize, giftParticipantsReply } from "../lib/server/ai/customer-content.ts";
 import { inboundSourceProof } from "../lib/server/ai/inbound-enrichment-source.ts";
 import { buildOpenAiConversationMessages, type ConversationAgentInput } from "../lib/server/ai/router.ts";
 import { voiceReplyWrittenCompanion } from "../lib/server/ai/voice.ts";
@@ -113,6 +113,24 @@ test("customer spending limits remain customer facts, while an actual merchant p
   assert.equal(detectVerifiedCommercialFactRequest("Meu orçamento é R$ 180. Qual o prazo de entrega?"), "delivery");
 });
 
+test("a completed size statement can precede a separate question", () => {
+  const extract = (text:string) => customerSourceCatalogSize(undefined,[{sender:"client",text}]);
+  assert.equal(extract("Ele veste G, tenho só 180 reais e não curte gola polo. O que tem aí?"),"G");
+  for (const input of ["Ele veste G?", "Ele não veste G. Tem alternativas?", "Ele veste G ou GG. Qual é melhor?"]) assert.equal(extract(input),null);
+});
+test("a conditional pickup is not a preference or confirmation, and new information beats a previous assignment",()=>{
+  const question="Para quem é o presente e quem vai retirar?";
+  const correction={sender:"client",text:"Na verdade, o presente é para Davi. Joana só pode retirar se houver retirada na loja."};
+  const other={sender:"agent",text:"A retirada de Davi está confirmada."};
+  assert.equal(giftParticipantsReply(correction.text,[])?.intent,"customer_update");
+  const answer=giftParticipantsReply(question,[correction,other]);
+  assert.equal(answer?.intent,"memory_question");
+  assert.match(answer!.text,/para Davi.*Joana só vai buscar se/);
+  assert.doesNotMatch(answer!.text,/prefer|garant|confirmad/);
+  assert.equal(giftParticipantsReply(question,[other]),null);
+  assert.equal(giftParticipantsReply(question,[correction,{sender:"client",text:"Mudou, eu mesmo vou."}]),null);
+  assert.equal(giftParticipantsReply("O presente é para Ana. Ana vai buscar se houver retirada.",[]),null);
+});
 test("a remembered size must cite the latest customer correction, not an agent suggestion, a negated size or an ambiguous list", () => {
   const turns = [{ sender: "client", text: "Ele usa G" }, { sender: "client", text: "Corrigindo: o tamanho certo é GG, não G." },
     { sender: "agent", text: "Talvez seja M" }, { sender: "client", text: "Vocês têm a Aurora preta?" }];
@@ -128,5 +146,7 @@ test("a remembered size must cite the latest customer correction, not an agent s
   assert.equal(customerSourceCatalogSize({ value: "GG", evidence: "Você usa GG" }, [...turns, { sender: "client", text: "G" }]), null);
   assert.equal(customerSourceCatalogSize(undefined, turns), "GG");
   assert.equal(customerSourceCatalogSize(undefined, [...turns, { sender: "client", text: "Agora é para minha filha" }]), null);
+  assert.equal(customerSourceCatalogSize(proposal, [...turns, { sender: "client", text: "Agora é para minha filha" }]), null);
+  assert.equal(customerSourceCatalogSize(undefined, [...turns, { sender: "client", text: "Agora é para minha filha, ela usa M" }]), "M");
   assert.equal(customerSourceCatalogSize(undefined, [{ sender: "client", text: "G ou GG?" }]), null);
 });

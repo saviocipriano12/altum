@@ -267,6 +267,14 @@ export async function observeConversationCommercialState(input: {
   const conversationFence: ConversationCommercialFence = { tenantId, chatId, leadId, leadGeneration: commercialTarget.generation,
     chatGeneration: commercialTarget.chatGeneration, contactId: commercialTarget.contactId, contactGeneration: commercialTarget.contactGeneration,
     messageId, messageVersion: sourceMessageSnap.updateTime!, ...(commercialTarget.selectionId ? { selectionId: commercialTarget.selectionId } : {}) };
+  // Empty voice notes disappear from normalizeMessages. Without this guard,
+  // a previous purchase request becomes the latest signal all over again.
+  // A successful transcription reopens the observation atomically.
+  const sourceContent = observedMessageContent(sourceMessage, sourceMessageSnap.createTime);
+  if (source === "client" && String(sourceMessage.type).toLowerCase() === "audio" &&
+      sourceContent.kind !== "audio_transcription" && !sourceContent.text.trim()) {
+    return { observed: false, reason: "audio_transcript_unavailable" };
+  }
   const sourceRevision = observationSnapshotVersion(sourceMessageSnap.updateTime);
   const observationWriteToken = randomUUID();
   const observationIdentity = commercialObservationReceiptIdentity({ tenantId, chatId, leadId, messageId,
@@ -291,11 +299,18 @@ export async function observeConversationCommercialState(input: {
   // A legacy numeric date may not match the timestamp-typed window query.
   // The exact, version-checked source is still part of this observation.
   if (!eligibleSources.some(message => message.id === sourceMessageSnap.id)) eligibleSources.push(sourceMessageSnap);
+  if (source === "agent" && sourceMessage.aiGenerated === true && sourceMessage.aiSourceMessageId) {
+    const origin = eligibleSources.find(doc => doc.id === sourceMessage.aiSourceMessageId);
+    const row = origin?.data();
+    if (row?.sender === "client" && String(row.type).toLowerCase() === "audio" &&
+        observedMessageContent(row, origin?.createTime).kind !== "audio_transcription") {
+      return { observed: false, reason: "audio_transcript_unavailable" };
+    }
+  }
   const timeline = normalizeMessages(eligibleSources);
   const sourceIndex = timeline.findIndex(message => message.id === messageId);
   const conversation = sourceIndex >= 0 ? timeline.slice(0, sourceIndex + 1) :
     timeline.filter(message => timestamp(message.createdAt) < sourceTime);
-  const sourceContent = observedMessageContent(sourceMessage, sourceMessageSnap.createTime);
   const sourceText = clean(sourceContent.text, 4000);
   const latestBuyer = conversation.findLast(message => message.sender === "client");
   const timingMessage = source === "client" ? sourceMessageSnap : sourceMessage.aiGenerated === true && latestBuyer?.id === sourceMessage.aiSourceMessageId

@@ -3,7 +3,46 @@ import test from "node:test";
 import { composeAiResponse } from "../lib/server/ai/response-composer.ts";
 import { mergeRelationshipState } from "../lib/server/ai/relationship-state.ts";
 
+test("customer pickup requests and general delivery facts are not store confirmation",()=>{
+  const input={inboundText:"Posso retirar no sábado às 10h? Não quero comprar antes de saber.",
+    draftText:"A loja oferece retirada, mas não tenho o horário confirmado.",verifiedDelivery:true};
+  for (const content of ["Entregamos no mesmo dia.","O cliente gostaria de fazer retirada."]) {
+    const result=composeAiResponse({...input,knowledgeSources:[{type:"faq",content}]});
+    assert.match(result.text,/não tenho confirmação/);
+    assert.doesNotMatch(result.text,/^A loja oferece/);
+  }
+  const factual=composeAiResponse({...input,knowledgeSources:[{type:"faq",content:"Oferecemos retirada na loja."}]});
+  assert.match(factual.text,/A loja oferece retirada/);
+  const schedule = "Retirada no Centro de terça a sábado, das 9h às 17h.";
+  const pickup = { ...input, inboundText:"Minha mãe pode retirar no Centro?", draftText:"Pode retirar no Centro de terça a sábado, das 9h às 17h." };
+  assert.match(composeAiResponse({...pickup, knowledgeSources:[{type:"policy",content:schedule}]}).text,/Centro/);
+  for (const source of [{type:"policy",content:schedule,useInAi:false},{type:"policy",content:"Talvez tenha " + schedule}])
+    assert.doesNotMatch(composeAiResponse({...pickup, knowledgeSources:[source]}).text,/Centro/);
+  assert.equal(composeAiResponse({...input,knowledgeSources:[{type:"faq",content:"Não oferecemos retirada."}]}).text,"A loja não oferece retirada.");
+  const conditional="Leo só vai buscar se houver retirada.";
+  assert.equal(composeAiResponse({inboundText:"Quem vai buscar?",draftText:conditional}).text,conditional);
+});
+
+test("receiving a dedication never confirms that it was written to a store order", () => {
+  const received = composeAiResponse({inboundText:"a mensagem seria: Parabéns, Bia!", customerUpdate:true,
+    draftText:"A dedicatória será incluída no cartão que acompanha o buquê."});
+  assert.match(received.text,/aqui na conversa/);
+  assert.doesNotMatch(received.text,/será incluída/);
+  const recalled = composeAiResponse({inboundText:"E a mensagem, o que eu escrevi?",draftText:"Você escreveu “Parabéns, Bia!”."});
+  assert.match(recalled.text,/Parabéns, Bia/);
+});
+
+test("live lessons do not imply group or private instruction",()=>{
+  const args={inboundText:"Tem que ser particular?",draftText:"As aulas são em grupo."};
+  const denied=composeAiResponse({...args, knowledgeSources:[{type:"faq",content:"As aulas são online ao vivo."}]});
+  assert.match(denied.text,/não tenho confirmação/);
+  const supported=composeAiResponse({...args, knowledgeSources:[{type:"faq",content:"As aulas são em grupo."}]});
+  assert.equal(supported.text,args.draftText);
+});
+
 test("an unambiguous customer update does not ask the customer to confirm the fact they just stated", () => {
+  assert.equal(composeAiResponse({inboundText:"Sou de Betim.", draftText:"Obrigado por avisar. Quer ver outras opções?",
+    decision:"respond",customerUpdate:true}).text,"Obrigado por avisar.");
   for (const draftText of ["Entendi. Você está em Betim, certo?", "Você está em Betim, certo?"]) {
     const result = composeAiResponse({ inboundText: "Sou de Betim. Pode responder por texto.",
       draftText, decision: "respond", customerUpdate: true });

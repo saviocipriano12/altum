@@ -31,10 +31,23 @@ test("a clear shirt request never becomes a generic probe or copied KB when no e
   assert.equal(exclusiveTestNeedsHumanFallback({ ...input, rollout: normalizeAiConversationRollout({}) }), false);
 });
 
-test("both runtime catalog passes receive trusted rollout; grants do not bypass store, tools or module", () => {
+test("every runtime catalog lookup, including plan repair, receives trusted rollout and keeps store, tool and module checks", () => {
   const agent = readFileSync(new URL("../lib/server/ai/agent.ts", import.meta.url), "utf8");
   const catalog = readFileSync(new URL("../lib/server/commerce/conversation-catalog.ts", import.meta.url), "utf8");
-  assert.equal(agent.match(/context: chatData.commerceConversationContext, rollout: aiConfig.rollout/g)?.length, 2);
+  const calls = [...agent.matchAll(/await lookupConversationCatalog\(\{([\s\S]*?)\n\s*\}\)/g)];
+  assert.equal(calls.length, 5);
+  const outage = agent.slice(agent.indexOf("const transientFailure ="),agent.indexOf("const safeTestFallback ="));
+  assert.match(outage,/transientFailure && aiConfig.rollout.exclusiveTest && rolloutDecision.shouldRespond/);
+  assert.match(outage,/!usageGuardTriggered && !customerSetsTiming && !confirmedTeamHandoff/);
+  assert.match(outage,/specialistExecution.allowedTools.includes\("knowledge_read"\)/);
+  assert.match(outage,/!comparison.variantId && !comparison.verifiedUrls\?\.length && !comparison.catalogMedia\?\.length/);
+  assert.equal((outage.match(/await lookupConversationCatalog\(/g)||[]).length,1);
+  assert.equal(calls.length, agent.match(/await lookupConversationCatalog\(/g)?.length);
+  for (const [, call] of calls) {
+    assert.match(call, /tenantId, chatId, leadId/);
+    assert.match(call, /context: chatData.commerceConversationContext, rollout: aiConfig.rollout/);
+    assert.match(call, /allowedTools: .*specialistExecution.allowedTools/);
+  }
   assert.match(catalog, /allowedTools.includes\("knowledge_read"\)/);
   assert.match(catalog, /isProtectedCommerceTurn\(input.inboundText\)/);
   assert.match(catalog, /data.status === "active" && stores.includes/);

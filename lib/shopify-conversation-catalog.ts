@@ -1,9 +1,14 @@
 import { selectLiveCatalogVariant, shopifyVariantProductUrl, type LiveCatalogProduct, type LiveCatalogResult } from "./shopify-live-catalog";
+import { validBrief, type ShoppingBrief } from "./catalog-discovery";
 
 export type CommerceConversationContext = {
   connectionId: string; productId: string; productName: string;
   selection: Record<string, string>; updatedAt: string;
   pendingProducts?: { id: string; name: string }[];
+  brief?: ShoppingBrief;
+  recommendedProductId?: string;
+  lowestPriceId?: string;
+  shownOptions?: { id: string; name: string }[];
   requestedText?: string;
   discovery?: boolean;
   awaitingAlternative?: boolean;
@@ -80,12 +85,14 @@ function productMenu(products: { name: string }[]) {
 export function welcomeCatalogTurn(turn: CommerceConversationTurn, hasReplied = true) {
   if (hasReplied || turn.status === "social") return turn;
   // Keep the useful product question; the shared composer permits one question.
-  return { ...turn, responseText: `Oi! Espero que esteja tudo bem por aí. 😊\n\n${turn.responseText}` };
+  return { ...turn, responseText: "Oi! " + turn.responseText };
 }
 
 export function catalogSearchPhrase(text: string) {
   // Fold accents only to compare grammar; keep the merchant's spelling in search.
-  return (text.normalize("NFC").toLowerCase().match(/[\p{L}\p{N}]+(?:[-/][\p{L}\p{N}]+)*/gu) || [])
+  const request = text.normalize("NFC").toLowerCase().trim()
+    .replace(/^(?:(?:pode |poderia )?(?:me )?(?:passa|passar|informa|informar|diz|dizer|manda|mandar) |qual (?:é )?)?(?:o )?(?:preço|preco|valor) (?:do|da) (?:curso|produto|modelo) (?=\p{L})/u, "");
+  return (request.match(/[\p{L}\p{N}]+(?:[-/][\p{L}\p{N}]+)*/gu) || [])
     .map(word => /^(camisas|camisetas|uniformes)$/.test(word) ? word.slice(0, -1) : word)
     .filter((word) => !stop.has(normalize(word)) && !/^(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)$/.test(word))
     .slice(0, 8).join(" ");
@@ -141,6 +148,24 @@ export function restoreCatalogDiscoveryContext(previous: CommerceConversationCon
 }
 
 export function requestsSelectedPurchaseLink(text: string, previous: CommerceConversationContext | null) {
+  if (declinesLink(text)) return false;
+  if (previous?.productId && !previous.pendingProducts) {
+    const value = normalize(text).replace(/[,;.!?]+/g," ").replace(/\s+/g," ").trim();
+    const chosen = /^(?:(?:nao (?:manda|mande|quero)|sem) fotos? )?(?:me )?(?:manda|mande|envia|envie|passa|da|quero ver|quero) (?:so )?(?:o )?link (?:d[ao] que (?:eu )?escolhi|d[ao] (?:modelo|produto|curso|opcao) (?:de novo|novamente)|novamente|de novo)(?: por favor)?$/.test(value);
+    if (chosen || /^(?:me )?(?:passa|manda|envia|mande|envie) (?:o )?link (?:do (?:curso|produto|modelo)|da (?:opcao|camisa)) (?:pra|para) (?:eu )?(?:guardar|salvar)(?: por favor)?$/.test(value)) return true;
+    const explicit = value.match(/^(?:agora )?(?:quero|manda|envia) (?:so )?(?:o )?link d[ao] (.{2,65}?) no tamanho (pequeno|medio|grande|pp|p|m|g|gg)(?: sem fotos?)?(?: por favor)?$/);
+    if (explicit && explicit[1]===normalize(previous.productName)) {
+      const size = Object.entries(previous.selection).find(([key])=>/^(?:tamanho|size|numeracao)$/.test(normalize(key)))?.[1];
+      if (size?.toLowerCase()===(explicit[2].length>2?explicit[2][0]:explicit[2])) return true;
+    }
+  }
+  if (previous?.productId && !previous.pendingProducts && sizeAndPurchaseLink(text)) return true;
+  if (previous?.productId && !previous.pendingProducts) {
+    const request = normalize(text).replace(/[,.!?;:]+/g, " ").replace(/\s+/g, " ").trim();
+    if (/^(?:(?:nao (?:quero|preciso de)|sem|dispenso|esquece) (?:as? )?(?:fotos?|imagens?) )?(?:so |apenas )?(?:(?:me )?(?:manda|envia|passa)r? )?(?:o )?link (?:dess[ae]|del[ae]|desse modelo|dessa opcao)(?: (?:pra|para) comprar)?(?: por favor)?$/.test(request)) return true;
+  }
+  if (previous?.productId && previous.brief && !previous.pendingProducts && /\b(?:manda|envia|passa)(?:r)? (?:me )?(?:o )?link(?: por favor)?[!., ]*$/.test(normalize(text))
+    && !/\b(?:nao (?:manda|envia|passa)|outr[oa]|site|loja)\b/.test(normalize(text))) return true;
   const intent = selectedCatalogIntent(text);
   return intent?.kind === "purchase_link" || intent?.kind === "recheck" && !intent.priceQuestion
     || Boolean(previous?.productId && previous.awaitingPurchaseLink && /^(sim|quero|pode|pode sim|manda|pode mandar|sim por favor|e essa mesmo|e essa mesma|e esse mesmo)[!.\s]*$/.test(normalize(text)));
@@ -231,11 +256,23 @@ export function handoffAcknowledgement(input: { recovery?: boolean; notified: bo
 
 type SelectedCatalogIntent = { kind: "size"; value: string } | { kind: "resume" } | { kind: "defer" } | { kind: "recheck"; priceQuestion: boolean } | { kind: "purchase_link" };
 
+function sizeAndPurchaseLink(text: string) {
+  const value = normalize(text).replace(/[,.!?;:]+/g, " ").replace(/\s+/g, " ").trim();
+  return value.match(/^(?:entao )?(?:eu )?(?:quero|vou querer|deixa|fico com) (?:(?:ess[ae]|est[ae]|aquel[ae]) (?:mesm[ao] )?)?(?:no |na |o )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: mesmo)? (?:e )?(?:pode )?(?:me )?(?:manda|envia|passa)r? (?:o )?link(?: de compra| pra comprar| para comprar)?(?: por favor)?$/)?.[1];
+}
+
 export function selectedCatalogIntent(text: string): SelectedCatalogIntent | null {
+  const correction = normalize(text).replace(/[,.!?;:]+/g, " ").replace(/\s+/g," ").trim();
+  const explicit = correction.match(/^(?:prefiro|quero|fico com) (?:[oa] )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg) mesmo qual (?:era|e) (?:o )?(?:valor|preco)$/);
+  if (explicit) return {kind:"size",value:explicit[1].toUpperCase()};
+  const revised = correction.match(/^(?:pera(?:i| ai) )?(?:eu )?(?:falei errado|corrigindo|na verdade) (?:e )?tamanho (pequeno|medio|grande)(?: letra ([pmg]))?(?: nao quero (?:duas|dois) (?:e )?(?:uma|um) so)?$/);
+  if (revised && !text.includes("?") && (!revised[2] || revised[1][0]===revised[2])) return {kind:"size",value:revised[1][0].toUpperCase()};
+  const sizeForLink = sizeAndPurchaseLink(text);
+  if (sizeForLink) return { kind:"size", value:sizeForLink.toUpperCase() };
   const value = normalize(text).replace(/[,.!?;:]+/g, " ").replace(/\s+/g, " ").trim();
   // A generic "manda o link" can refer to the store or another item. Keep
   // product links tied to a request to buy or to the selected product.
-  if (/^(?:sim )?(?:(?:pode|poderia) )?(?:me )?(?:(?:manda[r]?|envia[r]?|passa[r]?) )?(?:me )?(?:o )?link(?: direto)? (?:do produto|do modelo|desse produto|desse modelo|dessa camisa|dessa opcao|de compra|para comprar)(?: para comprar)?(?: por favor)?$/.test(value)
+  if (/^(?:sim )?(?:(?:pode|poderia) )?(?:me )?(?:(?:manda[r]?|envia[r]?|passa[r]?) )?(?:me )?(?:o )?link(?: direto)? (?:do produto|do modelo|desse produto|desse modelo|dessa camisa|dessa opcao|de compra|pra comprar|para comprar)(?: para comprar)?(?: por favor)?$/.test(value)
     || /^(?:eu )?(?:quero|vou) (?:comprar|fechar)(?: agora)? (?:pode )?(?:me )?(?:manda[r]?|envia[r]?|passa[r]?) (?:me )?(?:o )?link(?: por favor)?$/.test(value)) {
     return { kind: "purchase_link" };
   }
@@ -244,6 +281,10 @@ export function selectedCatalogIntent(text: string): SelectedCatalogIntent | nul
   // a size question. A rejected suffix must never override the chosen size.
   const size = value.match(/^(?:(?:na verdade|corrigindo|mudei de ideia) )?(?:(?:eu )?(?:quero|prefiro|vou querer|pode ser|fica|e|seria) )?(?:o )?(?:tamanho (?:(?:certo|correto) (?:e )?)?)?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: nao (?:o )?(?:tamanho )?(?:pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl))?(?: por favor)?$/);
   if (size && !text.includes("?")) return { kind: "size", value: size[1].toUpperCase() };
+  const revision = value.match(/^(?:opa )?(?:e |era )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl) na verdade(?: (?:corrige|troca)(?: pra mim| por favor)?)?$/);
+  if (revision && !text.includes("?")) return { kind: "size", value: revision[1].toUpperCase() };
+  const corrected = value.match(/^(?:nao )?(?:eu tinha dito|eu disse|corrigindo|na verdade|troca (?:pra|para)|muda (?:pra|para)) (?:o )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: (?:e )?(?:me )?(?:manda|envia) (?:o )?link)?$/);
+  if (corrected && !text.includes("?")) return { kind: "size", value: corrected[1].toUpperCase() };
   if (/^(?:voltei|(?:(?:quero|podemos|vamos) )?(?:continuar|retomar) (?:com )?(?:aquela|essa|esta|a mesma) (?:opcao|camisa|escolha|peca|compra|conversa|negociacao))$/.test(value)) {
     return { kind: "resume" };
   }
@@ -257,6 +298,113 @@ export function selectedCatalogIntent(text: string): SelectedCatalogIntent | nul
   return null;
 }
 
+export function alternateSizeInquiry(text: string) {
+  const value = normalize(text).replace(/[,!?;.]/g," ").replace(/\s+/g," ").trim();
+  const hypothetical = value.match(/^(?:e )?se (?:eu )?(?:mudar|trocar) (?:pra|para|pro|para o) (?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl) (?:altera|muda) (?:o )?(?:preco|valor)$/);
+  if (hypothetical) return hypothetical[1].toUpperCase();
+  return value.match(/^(?:e )?(?:(?:voces? )?(?:tem|teria|temos|ha|existe|esta disponivel) )?(?:ess[ae] |dess[ae] )?(?:tambem )?(?:no |em |o )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: tambem| tem| esta disponivel| ta disponivel)?$/)
+    && (text.includes("?") || /\b(?:tem|teria|ha|existe|disponivel)\b/.test(value))
+    ? value.match(/\b(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)\b/)?.[1].toUpperCase() : undefined;
+}
+
+export function collarInquiry(text:string) {
+  return /^(?:(?:ela|ele|essa|esse|essa camisa|esse modelo) )?(?:e|tem|e de) (?:a )?gola (?:polo|redonda|careca)[?!. ]*$/.test(normalize(text).trim())
+    || /^qual (?:e )?(?:a |o tipo de )?gola(?: del[ae])?[?!. ]*$/.test(normalize(text).trim());
+}
+
+export function readCollar(catalog: LiveCatalogResult, bound: CommerceConversationContext): CommerceConversationTurn {
+  const fallback={...catalogTurnFallback("collar_inquiry","Não consegui confirmar o tipo de gola desse modelo."),
+    decision:"respond" as const,nextAction:"aguardar_cliente",context:null};
+  const age=Date.now()-Date.parse(catalog.checkedAt);
+  const p=catalog.products.find(product=>product.id===bound.productId);
+  if(!p || !p.onlineStoreUrl || p.status!=="ACTIVE" || !p.tagsComplete || !p.variantsComplete ||
+     catalog.connectionId!==bound.connectionId || !Number.isFinite(age) || age<0 || age>30000 ||
+     p.variants.some(v=>v.options.some(o=>/\bgola\b/.test(normalize(o.name)))))return fallback;
+  const tags=(p.tags||[]).map(t=>normalize(t).trim());
+  const facts=normalize([p.name,p.description,...tags].join(" "));
+  const round=tags.some(t=>/^gola (?:redonda|careca)$/.test(t));
+  const polo=tags.includes("gola polo");
+  if(round===polo || /\b(?:sem gola|nao|exceto|gola v|decote)\b/.test(facts) ||
+    (round ? /\bpolo\b/.test(facts) : /\b(?:redonda|careca)\b/.test(facts)))return fallback;
+  return {...fallback,checkedAt:catalog.checkedAt,responseText:productDisplayName(p.name)+" tem gola "+(round?"redonda.":"polo.")};
+}
+
+export function selectionRecap(text:string, context:CommerceConversationContext|null) {
+  if (!context?.productId || context.pendingProducts || !context.productName ||
+    !/^(?:(?:me )?resum[ae] (?:o )?(?:meu pedido|minha escolha|o que escolhi)|o que (?:voce )?(?:ja )?sabe sobre (?:o )?meu pedido)(?:,? sem (?:os )?links?)?[?.! ]*$/.test(normalize(text).trim()))return null;
+  const title=productDisplayName(context.productName);
+  const size=Object.entries(context.selection).find(([k])=>/^(?:size|tamanho|numeracao)$/.test(normalize(k)))?.[1];
+  if(!title || title.length>100 || /https?:|www\.|R\$|[\n\r]/i.test(title) || size && !/^[\p{L}\d -]{1,16}$/u.test(size))return null;
+  return "A última opção que vimos foi "+title+(size?", tamanho "+size:"")+". Isso ainda não confirma um pedido.";
+}
+
+export function productDimensionQuestion(text: string) {
+  const value = normalize(text).replace(/[?,.!]+/g," ").replace(/\s+/g," ").trim();
+  return value.match(/^(?:e )?(?:(?:qual|sabe|me diz) )?(?:e )?(?:a |o )?(largura|altura|comprimento|profundidade|diametro)(?: (?:dele|dela|desse modelo|dessa opcao))?(?: em (?:cm|centimetros|metros|mm|milimetros))?$/)?.[1];
+}
+
+// Only quote an explicit labelled measurement for the selected variant.
+// A size code, packaging dimensions and an unlabelled size chart are not measurements.
+export function readProductDimension(catalog: LiveCatalogResult, bound: CommerceConversationContext, dimension: string): CommerceConversationTurn {
+  const fallback = { ...catalogTurnFallback("dimension_inquiry", "Não consegui confirmar essa medida. A equipe pode conferir antes da compra."),
+    decision: "respond" as const, nextAction:"aguardar_cliente", context:null };
+  const product = catalog.products.find(p=>p.id===bound.productId);
+  const age = Date.now() - Date.parse(catalog.checkedAt);
+  if (!product || product.status !== "ACTIVE" || !product.onlineStoreUrl || !product.variantsComplete ||
+      catalog.connectionId !== bound.connectionId || !Number.isFinite(age) || age < 0 || age > 30000 ||
+      !/^(largura|altura|comprimento|profundidade|diametro)$/.test(dimension)) return fallback;
+  const label = dimension === "diametro" ? "diâmetro" : dimension;
+  const size = Object.entries(bound.selection).find(([k])=>/^(tamanho|size)$/.test(normalize(k)))?.[1];
+  const selected = product.variants.filter(v=>Object.entries(bound.selection).every(([k,s])=>v.options.some(o=>o.name===k && o.value===s)));
+  const name = productDisplayName(product.name) + (size ? " (" + size + ")" : "");
+  const unavailable = { ...fallback, responseText: "Não encontrei " + (label === "diâmetro" ? "o " : "a ") + label + " desse modelo" + (size ? " no tamanho " + size : "") + ". A equipe pode conferir antes da compra." };
+  if (selected.length !== 1 || !product.description || product.description.length >= 1200) return unavailable;
+  const rows = product.description.split(/[\n;]|\.(?=\s|$)/).map(line=>normalize(line).trim())
+    .filter(line=>line.includes(dimension));
+  const matches = rows.map(line=>line.match(/^(?:(?:tamanho )?([a-z0-9]{1,6})\s*[-: ]\s*)?(largura|altura|comprimento|profundidade|diametro)\s*[:=]\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(cm|mm|m)$/))
+    .filter(match=>match && match[2] === dimension && (match[1] ? size && match[1] === normalize(size) : product.variants.length === 1));
+  const match = matches.length === 1 && rows.length === 1 && matches[0];
+  if (!match || Number(match[3].replace(",",".")) <= 0) return unavailable;
+  return { ...fallback, checkedAt:catalog.checkedAt, responseText:name + " tem " + match[3].replace(".",",") + " " + match[4] + " de " + label + "." };
+}
+
+// An availability question is a read, never a change of interest. Keep every
+// non-size option (colour, cut etc.) and do not infer stock from missing rows.
+export function checkAlternateSize(catalog: LiveCatalogResult, bound: CommerceConversationContext, size: string, priceInquiry = false): CommerceConversationTurn {
+  const product = catalog.products.find(p=>p.id===bound.productId);
+  const age = Date.now() - Date.parse(catalog.checkedAt);
+  const result = { ...catalogTurnFallback("size_inquiry", "Ainda não consegui confirmar o tamanho " + size + " nesse modelo."),
+    checkedAt:catalog.checkedAt, decision:"respond" as const, nextAction:"aguardar_cliente", context:null };
+  if (!product || product.status!=="ACTIVE" || !product.variantsComplete || !product.onlineStoreUrl ||
+    catalog.connectionId!==bound.connectionId || !Number.isFinite(age) || age < 0 || age > 30000) return result;
+  const dimension = /^(?:tamanho|size|numeracao)$/;
+  const others = Object.entries(bound.selection).filter(([k])=>!dimension.test(normalize(k)));
+  const candidates = product.variants.filter(v=>others.every(([k,s])=>v.options.some(o=>o.name===k && o.value===s)));
+  const sizes = candidates.flatMap(v=>{
+    const options=v.options.filter(o=>dimension.test(normalize(o.name)));
+    return options.length===1 ? [{size:options[0].value.toUpperCase(), availability:v.availability, price:v.price}] : [];
+  });
+  if (!sizes.length || sizes.length!==candidates.length) return result;
+  const matches=sizes.filter(v=>v.size===size);
+  const name=productDisplayName(product.name);
+  if (priceInquiry && matches.length === 1 && matches[0].availability==="in_stock") {
+    const price=matches[0].price;
+    if (!price || !/^\d+(?:\.\d{1,2})?$/.test(price) || catalog.currency!=="BRL") return result;
+    const amount = Number(price).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+    const active = Object.entries(bound.selection).find(([key])=>dimension.test(normalize(key)))?.[1];
+    const prior = sizes.filter(v=>v.size===active?.toUpperCase() && v.availability==="in_stock");
+    const same = prior.length===1 && prior[0].price && Number(prior[0].price)===Number(price);
+    return {...result,verifiedPrice:true,verifiedInventory:true,responseText:
+      name+" no "+size+" custa "+amount+(same?", o mesmo preço do "+active:"")+". Mantive sua escolha anterior."};
+  }
+  if (matches.length === 1 && matches[0].availability==="in_stock") return { ...result, verifiedInventory:true,
+    responseText:"Sim, " + name + " também está disponível no tamanho " + size + "." };
+  if (matches.some(v=>v.availability!=="out_of_stock")) return result;
+  const available=[...new Set(sizes.filter(v=>v.availability==="in_stock").map(v=>v.size))].slice(0,8);
+  return { ...result, verifiedInventory:true, responseText: (matches.length ? name + " está sem estoque no " + size + "."
+    : "Não encontrei " + name + " no tamanho " + size + ".") + (available.length ? " Encontrei em " + available.join(", ") + "." : "") };
+}
+
 export function applySelectedCatalogSize(context: CommerceConversationContext, value: string, now: string): CommerceConversationContext {
   const sizeDimensions = Object.keys(context.selection).filter(name => /^(tamanho|size)$/.test(normalize(name)));
   if (sizeDimensions.length !== 1 || normalize(context.selection[sizeDimensions[0]]) === normalize(value)) return context;
@@ -268,7 +416,8 @@ export function isCatalogTurn(text: string, context: CommerceConversationContext
   if (isProtectedCommerceTurn(text)) return false;
   // A reply to a pending question is part of that flow regardless of its length.
   if (context?.awaitingTeam) return true;
-  if (context?.productId && selectedCatalogIntent(text)) return true;
+  if (context?.pendingProducts && menuChoice(value) !== null) return true;
+  if (context?.productId && (selectedCatalogIntent(text) || collarInquiry(text) || productDimensionQuestion(text))) return true;
   return Boolean(catalogSocialReply(text)) || wantsStoreWebsite(text)
     || /\b(camisas?|camisetas?|uniformes?|produto|estoque|disponivel|disponibilidade|tamanho|preco|custa|foto|fotos|imagem|imagens|carrinho|link)\b/.test(value)
     || Boolean(context && /\b(foto|fotos|imagem|imagens|carrinho|link|modelos)\b/.test(value))
@@ -285,10 +434,18 @@ export function usableCommerceContext(value: unknown, now = Date.now(), maxAgeMs
     || typeof data.productName !== "string" || typeof data.updatedAt !== "string"
     || !data.selection || typeof data.selection !== "object" || Array.isArray(data.selection)) return null;
   const age = now - Date.parse(data.updatedAt);
+  const shownOptions = Array.isArray(data.shownOptions) && data.shownOptions.length > 0 && data.shownOptions.length <= 4
+    && data.shownOptions.every(item => item && /^gid:\/\/shopify\/Product\/\d+$/.test(item.id) && typeof item.name === "string" && item.name.length <= 300)
+    ? data.shownOptions.map(({ id, name }) => ({ id, name })) : null;
   if (!Number.isFinite(age) || age < 0 || age > maxAgeMs) return null;
   const selection = Object.fromEntries(Object.entries(data.selection).filter(([key, item]) => key.length <= 80 && typeof item === "string" && item.length <= 100));
   return { connectionId: data.connectionId, productId: data.productId, productName: data.productName.slice(0, 300), selection, updatedAt: data.updatedAt,
     ...(pendingProducts ? { pendingProducts } : {}),
+    ...(validBrief(data.brief) && pendingProducts?.some(item => item.id === data.recommendedProductId)
+      ? { recommendedProductId: data.recommendedProductId } : {}),
+    ...(validBrief(data.brief) && pendingProducts?.some(item => item.id === data.lowestPriceId)
+      ? { lowestPriceId: data.lowestPriceId } : {}),
+    ...(validBrief(data.brief) ? { brief: data.brief, ...(shownOptions ? { shownOptions } : {}) } : {}),
     ...(data.discovery === true ? { discovery: true } : {}),
     ...(data.awaitingAlternative === true ? { awaitingAlternative: true } : {}),
     ...(data.awaitingWebsite === true ? { awaitingWebsite: true } : {}),
@@ -317,7 +474,12 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
     return { turn: { ...catalogTurnFallback("product_selection", `Certo, vou considerar o tamanho ${value.replace(/^tamanho\s+/, "").toUpperCase()}. Estas são as opções de modelo:\n\n${productMenu(pending)}\n\nQual delas você prefere?`),
       context: { ...context, requestedText, awaitingWebsite: false } } };
   }
-  if (context.alternativesOffered && /\b(nenhum|nenhuma)\b|nao (gostei|quero|sao esses)/.test(value)) return {
+  const choice = pending ? menuChoice(value) : null;
+  if (choice === "none" && !context.alternativesOffered) return { turn: {
+    ...catalogTurnFallback("alternatives_declined", "Certo, descartei essas opções."),
+    decision: "respond", nextAction: "aguardar_cliente", context: { connectionId: context.connectionId, updatedAt: context.updatedAt, productId: "", productName: "", selection: {}, discovery: true },
+  } };
+  if (context.alternativesOffered && (choice === "none" || choice === null && /\b(nenhum|nenhuma)\b|nao (gostei|quero|sao esses)/.test(value))) return {
     turn: catalogRecoveryTurn({ ...catalogTurnFallback("alternatives_declined", ""), context }, "alternatives_declined", context.requestedText || ""),
   };
   if (wantsStoreWebsite(text)) return {};
@@ -329,7 +491,7 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
     const choices = pending ? `\n\n${productMenu(pending)}` : "";
     return { turn: { ...catalogTurnFallback("purchase_selection", `Qual modelo você quer comprar?${choices}`), context } };
   }
-  if (/\b(foto|fotos|imagem|imagens|carrinho|link)\b/.test(value)) {
+  if (requestsCatalogPhotos(value) || /\b(carrinho|link)\b/.test(value) && !declinesLink(value)) {
     const limitation = /\b(carrinho)\b/.test(value) ? "Ainda não consigo montar o carrinho por aqui." : /\b(link)\b/.test(value) ? "Posso te passar o site da loja para você conferir os modelos." : "Ainda não consigo enviar as fotos dos produtos nesta conversa.";
     return { turn: { ...catalogTurnFallback("unsupported_media", `${limitation} Mas posso continuar te ajudando a escolher. 😊${pending ? `\n\n${productMenu(pending)}` : ""}\n\nQuer que eu te passe o site da loja para ver as fotos e os modelos?`), context: { ...context, awaitingWebsite: true } } };
   }
@@ -347,8 +509,14 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
     } };
   }
   if (!pending) return {};
-  const ordinal = value.match(/\b(primeir[oa]|segund[oa]|terceir[oa]|quart[oa]|[1-4])\b/);
-  const ordinalIndex = ordinal ? ({ primeira: 0, primeiro: 0, segunda: 1, segundo: 1, terceira: 2, terceiro: 2, quarta: 3, quarto: 3 } as Record<string, number>)[ordinal[1]] ?? Number(ordinal[1]) - 1 : -1;
+  if (choice === "compare") return { turn: {
+    ...catalogTurnFallback("product_selection", "Estas são as opções que encontrei:\n\n" + productMenu(pending)),
+    decision: "respond", context, needsInterpretation: true,
+  } };
+  if (choice === "ambiguous") return { turn: {
+    ...catalogTurnFallback("product_selection", "Ainda não selecionei um modelo."), context, needsInterpretation: true,
+  } };
+  const ordinalIndex = typeof choice === "number" ? choice : -1;
   const exact = pending.find((item) => normalize(item.name) === value);
   const hints = normalize(catalogSearchPhrase(text)).split(/\s+/).filter((word) => word && !["camisa", "camiseta", "modelo"].includes(word));
   const hinted = hints.length ? pending.filter((item) => hints.every((word) => normalize(item.name).includes(word))) : [];
@@ -368,9 +536,46 @@ export function catalogFollowup(text: string, context: CommerceConversationConte
   return { turn: { ...catalogTurnFallback("product_selection", `Sem problema! Estas são as opções que encontrei — ainda preciso conferir o tamanho no modelo que você escolher:\n\n${productMenu(pending)}\n\nQual deles você prefere? Pode me dizer o número.`), needsInterpretation: unfamiliarTopic, context: { ...context, awaitingWebsite: false } } };
 }
 
+// Bind only the option the customer actually picked. Dates, quantities and
+// comparisons also contain numbers, but must never change the selected item.
+export function menuChoice(text: string): number | "none" | "compare" | "ambiguous" | null {
+  text = normalize(text);
+  if (/\bqual dess[ae]s\b|\bqual (?:voce |vc )?(?:indica|sugere)\b/.test(text)) return "compare";
+  if (/\bnenhum[ao] (?:dess|d)[ae]s\b/.test(text)) return "none";
+  if (/\b(?:compar\w*|diferenca\w*|qual (?:del[ae]s|e melhor|(?:voce |vc )?(?:pegaria|indicaria|recomenda))|amb[ao]s|de cada)\b/.test(text)) return "compare";
+  const positions = ["primeir", "segund", "terceir", "quart"];
+  const chosen = new Set<number>();
+  let mentioned = false;
+  for (const match of text.matchAll(/\b(?:primeir[oa]|segund[oa]|terceir[oa]|quart[oa]|[1-4])\b/g)) {
+    mentioned = true;
+    const before = text.slice(0, match.index), after = text.slice(match.index! + match[0].length);
+    if (/\b(?:ate|entrega|na|para|pra|dia|em|as|por|r\$)\s*$/.test(before) && /^(?:segunda|quarta|\d)$/.test(match[0])
+      || /^-feira\b/.test(after) || /^\s+nao\b/.test(after) || /^(?:segunda|quarta)$/.test(match[0]) && /^\s+(?:as |de manha|a tarde|\d)/.test(after)
+      || /\b(?:nao(?: quero| gostei| era| e)?|menos|exceto)(?: d?[ao])?\s*$/.test(before)) continue;
+    if (/^\d$/.test(match[0]) && (/^\s*(?:[\/:.]\d|unid\w*|pecas?|camisas?|d[aeo]s?|vezes|dias?|x\b|reais)\b/.test(after)
+      || /[\d/:.-]$/.test(before) || /^\s*(?:,|\.)\d/.test(after))) continue;
+    chosen.add(/^\d$/.test(match[0]) ? Number(match[0]) - 1 : positions.indexOf(match[0].slice(0,-1)));
+  }
+  if (chosen.size === 1) return [...chosen][0];
+  return chosen.size > 1 ? "compare" : mentioned ? "ambiguous" : null;
+}
+
+export function declinesLink(text: string) {
+  return /\b(?:nao(?: quero| precisa| mande| manda| me envie)?|sem|dispenso)\s+(?:o\s+)?link\b|\blink nao\b/.test(normalize(text));
+}
+
 export function requestsCatalogPhotos(text: string) {
   const value = normalize(text);
-  return /\b(fotos?|imagens?)\b/.test(value) && !/\b(?:nao|sem|dispenso)\b.{0,25}\b(fotos?|imagens?)\b/.test(value);
+  return value.split(/[,;.!?]|\bmas\b/).some(part => {
+    const media = part.match(/\b(?:fotos?|imagens?|imagem)\b/);
+    if (!media) return false;
+    const before = part.slice(0, media.index), after = part.slice(media.index! + media[0].length);
+    if (/\b(?:esquece|esqueca|deixa pra la)(?: as?)?\s*$/.test(before)) return false;
+    if (/^\s*(?:nao\b|(?:que .{0,32})?(?:esta |ta |veio )?errad[ao]|que (?:voce|vc) (?:mandou|enviou))/.test(after)) return false;
+    if (/\b(?:nao (?:quero|preciso|precisa|mande|manda|me envie|envie|envia)|sem|dispenso)(?: (?:de|das?|mais|as?|uma|outras?|me|mandar|enviar|receber|ver))*\s*$/.test(before)) return false;
+    if (/\b(?:da|dessa|na|nessa|pela|aquela da)\s*$/.test(before) && !/\b(?:manda|envia|mostra)\b/.test(before)) return false;
+    return true;
+  });
 }
 
 function optionsFromText(product: LiveCatalogProduct, text: string, previous: Record<string, string>) {
@@ -416,7 +621,7 @@ export function resolveCatalogConversation(input: {
   if (!catalog.productsComplete || catalog.products.length !== 1) {
     const names = productMenu(catalog.products.slice(0, 4));
     const turn = catalogTurnFallback("product_selection", names
-      ? `Vou te ajudar a escolher! 😊 Encontrei ${catalog.products.length > 1 ? "estas opções" : "esta opção"} na loja. Você escolhe o modelo, e eu confiro o tamanho para você:\n\n${names}\n\nQual deles você prefere? Pode responder com o número.`
+      ? "Encontrei estas opções na loja.\n\n" + names + "\n\nQual você prefere? Pode responder com o número."
       : "Não encontrei esse modelo na consulta de agora — ele pode estar com outro nome no site.\n\nQuer procurar outro modelo ou prefere ver as opções no site?");
     if (catalog.products.length > 0) turn.context = { connectionId: catalog.connectionId, productId: "", productName: "", selection: {}, updatedAt: catalog.checkedAt,
       pendingProducts: catalog.products.slice(0, 4).map((product) => ({ id: product.id, name: product.name.slice(0, 300) })), requestedText: inboundText.slice(0, 300), candidatesComplete: catalog.productsComplete && catalog.products.length <= 4 };
@@ -488,13 +693,13 @@ export function resolveCatalogConversation(input: {
       variantId: variant.id, verifiedInventory: true, verifiedPrice: Boolean(price),
       ...(url ? { verifiedUrls: [url] } : {}),
       responseText: url
-        ? `Conferi agora na loja. ${label} está por ${price}.\n\nVocê pode abrir a opção selecionada por aqui.\n${url}\n\nConfira o total e a disponibilidade na loja antes de concluir.`
+        ? `${label} · ${price}\n${url}\nConfira o total e a disponibilidade antes de concluir.`
         : "Encontrei a opção escolhida. Ainda preciso confirmar o preço ou o endereço da página. Posso pedir à equipe para conferir?" };
   }
   const canOfferPurchaseLink = Boolean(price && shopifyVariantProductUrl(product.onlineStoreUrl, variant.id));
   const availableResponse = confirmsPrice
     ? `Conferi agora na loja. O preço atual de ${label} é ${price}.`
-    : `Conferi agora: ${label} está disponível${price ? ` por ${price}` : ""}. O estoque pode mudar até a finalização.\n\n${canOfferPurchaseLink ? "Quer o link dessa opção para comprar?" : "Posso pedir à equipe para confirmar o preço e ajudar a concluir?"}`;
+    : `${label} está disponível${price ? ` por ${price}` : ""}. A disponibilidade pode mudar até a finalização.\n\n${canOfferPurchaseLink ? "Quer o link para comprar?" : "Posso pedir à equipe para confirmar o preço e ajudar a concluir?"}`;
   return { ...base, status: variant.availability, decision: "respond", reason: `shopify_live_${variant.availability}`,
     ...(alternateSizes.length ? { alternateSizes } : {}),
     variantId: variant.id, verifiedInventory: true, verifiedPrice: Boolean(price),
@@ -502,5 +707,5 @@ export function resolveCatalogConversation(input: {
       : `Conferi agora: ${label} está sem estoque para venda online neste momento.\n\n${alternateSizes.length
         ? `No mesmo modelo, encontrei estes tamanhos disponíveis: ${alternateSizes.join(", ")}. Algum serve para você? Se preferir, posso procurar outro modelo.`
         : "Você gostaria de procurar outro modelo ou prefere ver as opções no site?"}`,
-    context: variant.availability === "out_of_stock" ? { ...context, awaitingAlternative: true } : { ...context, awaitingPurchaseLink: canOfferPurchaseLink } };
+    context: variant.availability === "out_of_stock" ? { ...context, awaitingAlternative: true } : { ...context, awaitingPurchaseLink: canOfferPurchaseLink && !confirmsPrice } };
 }

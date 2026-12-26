@@ -1,3 +1,5 @@
+import { deliverAiConversationText } from "./text-delivery";
+import { voiceReplyWrittenCompanion } from "./voice";
 import { createHash } from "node:crypto";
 import { adminDb } from "@/app/lib/server/firebase-admin";
 import { AiVoicePreparationError, AiVoiceDeliveryPendingError } from "./voice-delivery-errors";
@@ -30,4 +32,22 @@ export async function deliverAiConversationVoice(input: {
     !message.metaMessageId || !message.mediaUrl) throw new AiVoiceDeliveryPendingError();
   return { messageId: accepted.messageId, jobId: accepted.jobId, externalMessageId: String(message?.metaMessageId || "") || null,
     durationMs: Number(message?.voiceReplyDurationMs || 0), durationSource: message?.voiceReplyDurationSource as "measured_wav" | "estimated_text" };
+}
+
+/** A confirmed companion already contains the full answer. Only a proven
+ * pre-dispatch failure permits a new text, and only when none was sent. */
+export async function deliverAiVoiceTurn(input: Parameters<typeof deliverAiConversationVoice>[0]) {
+  const details = voiceReplyWrittenCompanion(input.text, input.maxChars);
+  const written = details
+    ? await deliverAiConversationText({ ...input, slot: "voice_details", text: details })
+    : null;
+  try {
+    const receipt = await deliverAiConversationVoice(input);
+    return { kind: "voice", receipt } as const;
+  } catch (error) {
+    if (!(error instanceof AiVoicePreparationError)) throw error;
+    const text = details || `Não consegui enviar o áudio agora. Segue por escrito:\n\n${input.text}`;
+    const receipt = written ?? await deliverAiConversationText({ ...input, slot: "primary", text });
+    return { kind: "text", receipt, text, error } as const;
+  }
 }

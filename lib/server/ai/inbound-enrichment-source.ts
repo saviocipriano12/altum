@@ -31,13 +31,21 @@ export function hasCurrentInboundEnrichment(row: Record<string, unknown>, genera
     proof.fingerprint === fingerprint(row) && typeof row.aiMediaWriteToken === "string" && !!row.aiMediaWriteToken;
 }
 
+// Ignore provider noise annotations when checking for actual speech. Keep
+// uncertainty visible in a partial transcript instead of joining fragments.
+export function hasSpeechContent(text: string) {
+  const speech = text.replace(/[\[(]\s*(?:inaud[ií]vel|incompreens[ií]vel|sem fala|sil[eê]ncio|ru[ií]dos?|barulho|m[uú]sica|no speech|silence|inaudible|noise|[aá]udio (?:recebido|com fala pouco clara))\s*[\])]/gi, "");
+  return /[\p{L}\p{N}]/u.test(speech);
+}
+
 export function observedMessageContent(row: Record<string, unknown>, generation: Generation | undefined) {
   const original = [row.text, row.message, row.body, row.caption].find(value => typeof value === "string" && value.trim()) as string | undefined;
   const current = hasCurrentInboundEnrichment(row, generation) && !row.aiMediaProcessError;
   const normalized = current && typeof row.aiNormalizedText === "string" ? row.aiNormalizedText.trim() : "";
   const type = String(row.type || "text").toLowerCase();
   // An image description/OCR is context, not a declaration by the buyer.
-  const audio = type === "audio" && normalized && !normalized.startsWith("[");
+  const audio = type === "audio" && normalized && hasSpeechContent(normalized) &&
+    (!normalized.startsWith("[") || String(row.aiMultimodalSummary || "").startsWith("Audio transcrito:"));
   return {
     text: audio ? normalized : original || "",
     kind: audio ? "audio_transcription" : "text",

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { normalizeShopifyLiveCatalog } from "../lib/shopify-live-catalog.ts";
+import { alternateSizeInquiry, checkAlternateSize, productDimensionQuestion, readProductDimension } from "../lib/shopify-conversation-catalog.ts";
 import { catalogSearchPhrase, isCatalogTurn, resolveCatalogConversation, usableCommerceContext, isLiveCatalogPilotAllowed, catalogFollowup,
   catalogSocialReply, welcomeCatalogTurn, resolveStoreWebsite, productDisplayName } from "../lib/shopify-conversation-catalog.ts";
 import { acceptedCatalogInterpretation, catalogAlternativePhrase, catalogRecoveryTurn, handoffAcknowledgement, catalogSearchProposal, selectedCatalogIntent, requestsSelectedPurchaseLink } from "../lib/shopify-conversation-catalog.ts";
@@ -30,7 +31,38 @@ function catalog(stock = 3, policy = "DENY") {
     })) },
   }] } }, "conn1", new Date(now).toISOString());
 }
+test("dimensions require an exact label for the same product, store and variant, without a new selection", () => {
+  assert.equal(productDimensionQuestion("qual a largura em centímetros?"), "largura");
+  assert.equal(productDimensionQuestion("E a altura dela?"), "altura");
+  assert.equal(productDimensionQuestion("qual a largura e o preço?"), undefined);
+  const fresh = catalog();
+  fresh.checkedAt = new Date().toISOString();
+  const item = fresh.products[0];
+  const bound = {connectionId:"conn1", productId:item.id, productName:item.name, selection:{Tamanho:"M"}, updatedAt:fresh.checkedAt};
+  item.description = "Tamanho M - Largura: 47,5 cm.";
+  const answer = readProductDimension(fresh, bound, "largura");
+  assert.match(answer.responseText,/47,5 cm de largura/);
+  assert.equal(answer.variantId,null);
+  assert.equal(answer.context,null);
+  assert.equal(answer.decision,"respond");
+  assert.doesNotMatch(readProductDimension(fresh,{...bound,connectionId:"other"},"largura").responseText,/47/);
+  assert.doesNotMatch(readProductDimension({...fresh,checkedAt:"2020-01-01"},bound,"largura").responseText,/47/);
+  for(const description of ["Tamanho G - Largura: 47 cm", "Embalagem: largura: 47 cm", "Largura: 47 cm",
+    "M: largura: 47 cm; M: largura: 49 cm", "M: altura: 47 cm", "M: largura: 47 cm ou mais"]) {
+    item.description=description;
+    assert.doesNotMatch(readProductDimension(fresh,bound,"largura").responseText,/47|49/);
+  }
+});
+
+test("informal request for an exact purchase link excludes negations and unrelated topics", () => {
+  assert.equal(selectedCatalogIntent("pode mandar o link pra comprar?")?.kind, "purchase_link");
+  for(const text of ["não manda o link pra comprar", "manda o link pra comprar e me diz o prazo", "link de pagamento do pedido"])
+    assert.notEqual(selectedCatalogIntent(text)?.kind, "purchase_link");
+});
+
 test("natural inquiry is reduced to a bounded product phrase", () => {
+  assert.equal(catalogSearchPhrase("me passa o preço do curso Inglês para Viagens"), "inglês viagens");
+  assert.equal(catalogSearchPhrase("Me diz o valor do produto Café Colonial"), "café colonial");
   assert.equal(catalogSearchPhrase("Olá, vocês tem a camisa do Real Madrid 24/25 no tamanho G?"), "camisa real madrid 24/25");
 });
 
@@ -47,6 +79,32 @@ test("accepting the offered product link uses the bound selection and does not r
   assert.equal(requestsSelectedPurchaseLink("É essa mesmo", context), true);
   assert.equal(requestsSelectedPurchaseLink("É essa mesmo", { ...context, awaitingPurchaseLink: false }), false);
   assert.equal(requestsSelectedPurchaseLink("É essa mesmo", null), false);
+});
+
+test("a question about another size cannot silently change the selected variant",()=>{
+  const fresh = {...catalog(),checkedAt:new Date().toISOString()};
+  const bound=resolveCatalogConversation({catalog:fresh,inboundText:"G"}).context!;
+  assert.equal(alternateSizeInquiry("Tem no tamanho P também?"),"P");
+  for (const text of ["não quero P","G ou GG?", "fica no G", "tem outro modelo no P?", "manda o link GG"])
+    assert.equal(alternateSizeInquiry(text),undefined);
+  const inquiry=checkAlternateSize(fresh,bound,"P");
+  assert.match(inquiry.responseText,/Não encontrei.*tamanho P.*M, G, GG/);
+  assert.equal(inquiry.variantId,null);
+  assert.equal(inquiry.context,null);
+  assert.equal(inquiry.verifiedUrls,undefined);
+  assert.equal(bound.selection.Tamanho,"G");
+  assert.match(checkAlternateSize(fresh,bound,"M").responseText,/disponível no tamanho M/);
+  assert.equal(checkAlternateSize({...fresh,connectionId:"foreign"},bound,"M").verifiedInventory,false);
+  assert.equal(checkAlternateSize({...fresh,checkedAt:"2021-01-01"},bound,"M").verifiedInventory,false);
+  assert.equal(checkAlternateSize({...fresh,products:fresh.products.map(p=>({...p,variantsComplete:false}))},bound,"M").verifiedInventory,false);
+});
+
+test("declining a photo is compatible with explicitly asking for the chosen product URL",()=>{
+  const bound=resolveCatalogConversation({catalog:catalog(),inboundText:"G",now}).context!;
+  assert.ok(requestsSelectedPurchaseLink("não quero fotos só o link dessa pra comprar",bound));
+  assert.ok(requestsSelectedPurchaseLink("Sem fotos, apenas o link dela",bound));
+  for (const text of ["não quero fotos nem link", "não me mande o link dessa", "sem fotos, link da outra", "não quero essa, o link dela não"])
+    assert.equal(requestsSelectedPurchaseLink(text,bound),false);
 });
 
 test("real Atletico phrase keeps accents and removes conversational fillers", () => {
@@ -101,6 +159,7 @@ test("two-turn model then exact G; never first variant or GG", () => {
 test("one-turn exact variant confirms current price and stock", () => {
   const result = resolveCatalogConversation({ catalog: catalog(), inboundText: "Camisa Real Madrid tamanho G", now });
   assert.equal(result.status, "in_stock"); assert.equal(result.verifiedPrice, true); assert.match(result.responseText, /149,90/);
+  assert.match(result.responseText, /disponibilidade pode mudar/);
 });
 
 test("price recheck answers with the freshly verified amount for the selected variant", () => {
@@ -219,8 +278,8 @@ test("ambiguous models keep only references and contain photo requests instead o
 });
 
 test("store welcome is relational, product menu remains readable through the final composer", () => {
-  assert.match(catalogSocialReply("Olá!"), /Tudo bem/);
-  assert.match(catalogSocialReply("Tudo bem e você?"), /também/);
+  assert.match(catalogSocialReply("Olá!") ?? "", /Tudo bem/);
+  assert.match(catalogSocialReply("Tudo bem e você?") ?? "", /também/);
   assert.equal(catalogSocialReply("Olá, tem camisa Flamengo?"), null);
   const many = catalog();
   many.products.push({ ...many.products[0], id: "gid://shopify/Product/2", name: "Camisa Flamengo Manga Longa Reserva 26/27" });

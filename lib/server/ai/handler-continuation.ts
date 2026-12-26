@@ -251,12 +251,23 @@ export async function resumeHandlerEffects(context: Context): Promise<Result | n
       tx.update(ref, { [`effects.${index}.status`]: "processing" });
     });
     await execute(admitted.row.effects[index].effect, `${ref.id}:${index}`, admitted.row.handoffProof);
-    await adminDb.runTransaction(async tx => {
+    const finalized = await adminDb.runTransaction(async tx => {
       const row = (await tx.get(ref)).data();
       if (!row || row.leaseToken !== token || row.status !== "processing") throw new HandlerContinuationReviewError();
+      validate(row, context);
       await boundSource(tx, context, row);
-      tx.update(ref, { [`effects.${index}.status`]: "done", [`effects.${index}.completedAt`]: FieldValue.serverTimestamp() });
+      if (row.effects[index].status !== "processing" || row.planDigest !== admitted.row.planDigest) throw new HandlerContinuationReviewError();
+      // Persist the last receipt and close its job atomically. Handoffs still
+      // require the separate reconciliation and acknowledgement proof below.
+      const complete = row.result.decision !== "handoff" &&
+        Object.entries(row.effects as Record<string, { status: string }>).every(([key, item]) =>
+          key === String(index) || item.status === "done");
+      tx.update(ref, { [`effects.${index}.status`]: "done", [`effects.${index}.completedAt`]: FieldValue.serverTimestamp(),
+        ...(complete ? { status: "done", leaseToken: null, leaseUntil: null,
+          completedAt: FieldValue.serverTimestamp(), finalizedAt: FieldValue.serverTimestamp() } : {}) });
+      return complete;
     });
+    if (finalized) return completionResult(admitted.row);
   }
   await adminDb.runTransaction(async tx => {
     const row = (await tx.get(ref)).data();

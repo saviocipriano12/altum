@@ -61,15 +61,33 @@ export class EvaluationSpendLedger {
     if (!row || row.scope !== SCOPE || row.model !== EVALUATION_CANDIDATE.model || row.cap !== CAP) throw new Error("Autorizacao do registro divergente; gasto bloqueado.");
     return row;
   }
+  // One additive grant, shared across processes. The original authorization,
+  // outstanding calls and receipts stay intact. Ordinary runs retain the old ceiling.
+  authorizeVoiceRoundOnce() {
+    return this.transaction(()=>{
+      const before=this.snapshot();
+      if (before.committedMicrousd!==2_915_376 || before.calls!==803 || before.frozenReason) throw Error("Unexpected starting balance");
+      this.db.exec("CREATE TABLE voice_dec26_grant (id INTEGER PRIMARY KEY CHECK(id=1), ceiling INTEGER NOT NULL CHECK(ceiling=3915376))");
+      this.db.prepare("INSERT INTO voice_dec26_grant VALUES(1,?)").run(before.committedMicrousd+1_000_000);
+      this.audit("voice26","authorized_extra_usd1_long_voice");
+    });
+  }
+  private permittedCap(){
+    if(process.env.CYPRIAN_VOICE_DEC26 !== "long-voice-eval")return CAP;
+    const grant=this.db.prepare("SELECT ceiling FROM voice_dec26_grant WHERE id=1").get();
+    if(grant?.ceiling!==3_915_376)throw Error("Voice evaluation grant missing");
+    return Number(grant.ceiling);
+  }
   snapshot() {
+    const limit=this.permittedCap();
     const authority = this.authority();
     const row = this.db.prepare(`SELECT COALESCE(SUM(CASE WHEN status IN ('settled','overrun') THEN actual ELSE reserved END),0) AS committed,
       COUNT(*) AS calls, SUM(CASE WHEN status IN ('reserved','uncertain') THEN 1 ELSE 0 END) AS outstanding,
       COALESCE(SUM(CASE WHEN status IN ('settled','overrun') THEN actual ELSE 0 END),0) AS confirmed FROM calls`).get()!;
     const committed = Number(row.committed);
     if (!Number.isSafeInteger(committed) || committed < 0) throw new Error("Registro monetario inconsistente.");
-    return { scope: SCOPE, model: EVALUATION_CANDIDATE.model, capMicrousd: CAP,
-      committedMicrousd: committed, confirmedMicrousd: Number(row.confirmed), remainingMicrousd: Math.max(0, CAP - committed),
+    return { scope: SCOPE, model: EVALUATION_CANDIDATE.model, capMicrousd: limit,
+      committedMicrousd: committed, confirmedMicrousd: Number(row.confirmed), remainingMicrousd: Math.max(0, limit - committed),
       calls: Number(row.calls), outstanding: Number(row.outstanding || 0), frozenReason: String(authority.frozen_reason) };
   }
   private transaction<T>(action: () => T) {
@@ -86,9 +104,15 @@ export class EvaluationSpendLedger {
     return this.transaction(() => {
       const balance = this.snapshot();
       if (balance.frozenReason) throw new Error("Registro congelado; nenhuma nova chamada permitida.");
+      if (balance.capMicrousd>CAP && !input.callId.startsWith("qa_rebuild_handler_voice26_"))
+        throw Error("Unauthorized call outside voice round");
+      if (balance.capMicrousd>CAP) {
+        const total=this.db.prepare("SELECT COALESCE(SUM(COALESCE(actual,reserved)),0) AS used FROM calls WHERE id GLOB 'qa_rebuild_handler_voice26_*'").get();
+        if(!total || Number(total.used)+input.maximumMicrousd>1_000_000)throw Error("Voice grant exhausted");
+      }
       const prior = this.db.prepare("SELECT fingerprint FROM calls WHERE id=?").get(input.callId);
       if (prior) throw new Error(prior.fingerprint === input.fingerprint ? "Chamada ja reservada; nao repetir envio." : "Chamada reutilizada com outro payload.");
-      if (balance.remainingMicrousd < input.maximumMicrousd) throw new Error("Teto acumulado de US$ 3 insuficiente para reservar esta chamada.");
+      if (balance.remainingMicrousd < input.maximumMicrousd) throw new Error("Teto acumulado insuficiente para reservar esta chamada.");
       this.db.prepare("INSERT INTO calls(id,fingerprint,reserved,status) VALUES(?,?,?,'reserved')")
         .run(input.callId, input.fingerprint, input.maximumMicrousd);
       this.audit(input.callId, "reserved_before_dispatch");

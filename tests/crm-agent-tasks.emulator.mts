@@ -222,7 +222,8 @@ test("source changed after a valid draft commit prevents subsequent stale dossie
   const f = await fixture(), original = adminDb.runTransaction; let injected = false;
   const hook = mock.method(adminDb, "runTransaction", async function(this: typeof adminDb, ...args: Parameters<typeof original>) {
     const result = await original.apply(this, args);
-    if (!injected && typeof result === "string" && result.startsWith("agent_draft_")) {
+    const draftId = typeof result === "string" ? result : (result as {id?:string} | null)?.id;
+    if (!injected && typeof draftId === "string" && draftId.startsWith("agent_draft_")) {
       injected = true; await f.message.update({text: "Corrigindo: não preciso mais da proposta"});
     }
     return result;
