@@ -148,3 +148,27 @@ test("alternatives keep the requested size and menu order, even when the provide
   assert.deepEqual(pick(products.map(p=>({...p,onlineStoreUrl:""}))),[]);
   assert.deepEqual(pick(products.map(p=>({...p,variants:[]}))),[]);
 });
+
+import { acceptedStoreLookup } from "../lib/shopify-conversation-catalog.ts";
+
+test("a delivered offer to check the store resumes the buyer's request across a greeting", () => {
+  const client = (text:string) => ({sender:"client",text});
+  const agent = (text:string) => ({sender:"agent",text,deliveryStatus:"read"});
+  const history = [
+    client("Boa noite vocês tem camisa do galo ?"), agent("Qual modelo você quer ver?"),
+    client("Quais modelos você tem disponível?"), agent("Quer que alguém da equipe confira?"),
+    client("Boa noite"), agent("Boa noite! Posso te ajudar com a camisa do Galo. Se quiser, eu confiro os modelos disponíveis.")
+  ];
+  for (const answer of ["Pode conferir por favor", "sim", "Pode conferir, por favor.", "Pode olhar?", "Quais modelos?"])
+    assert.equal(acceptedStoreLookup(answer,history,12000),"camisa do galo");
+  for (const answer of ["não", "não, pode chamar", "quero um vendedor","pode mandar o link", "pode, mas do Vasco","pode cancelar","sim, no G"])
+    assert.equal(acceptedStoreLookup(answer,history,4000),null);
+  assert.equal(acceptedStoreLookup("sim",history,901000),null);
+  for(const last of [agent("Quer que alguém da equipe confira os modelos?"),agent("Posso olhar os modelos da camisa do Vasco?"),
+    agent("Posso consultar o pedido?"),agent("Posso conferir os modelos ou chamar a equipe?"),
+    {...history.at(-1)!,deliveryStatus:"failed"},client("outro assunto")])
+    assert.equal(acceptedStoreLookup("sim",[...history.slice(0,-1),last],2000),null);
+  assert.equal(acceptedStoreLookup("pode",[client("Oi"),history.at(-1)!],1000),null);
+  assert.equal(acceptedStoreLookup("sim",[client("Tem fone bluetooth?"),agent("Quer que eu consulte os modelos disponíveis?")],500),"fone bluetooth");
+  assert.equal(acceptedStoreLookup("sim",[client("Tem camisa do Atlético Mineiro?"),history.at(-1)!],500),"camisa do atlético mineiro");
+});

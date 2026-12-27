@@ -17,7 +17,7 @@ export const SUPPORTED_CORPUS_HANDLER_CASES = DEVELOPMENT_HANDLER_CASE_IDS;
 /** Run in a dedicated process: this diagnostic temporarily replaces env/fetch. */
 export async function collectHandlerBaseline(config: { shopify?: boolean; corpusCaseId?: string; paidModel?: boolean; serviceProfile?:ServiceProfile; humanTakeover?: boolean; modelLedConversation?: boolean; conversationPrelude?: string[]; invalidInitialCatalogPlan?: boolean;
   audioFixtures?: Record<number,string>; progress?: (row: Record<string,unknown>)=>void;
-  catalogScenario?: { id: string; inputs: string[]; productNames: string[]; productTags?: string[][]; productPrices?: string[];
+  catalogScenario?: { id: string; inputs: string[]; productNames: string[]; pilotHandoffPaused?: boolean; priorExchange?: {request:string;reply:string}; productTags?: string[][]; productPrices?: string[];
     store?: { name:string; summary:string; audience:string; tags:string[]; singleVariant?:boolean }; productUrls?: string[]; configuredSales?: boolean; mockPlans?: Record<string, Record<string, unknown>>; ageBeforeTurn?: Record<number, number>; modelFailureAt?: number[] } } = {}) {
   if (config.paidModel && config.catalogScenario?.mockPlans) throw new Error("Planos simulados são exclusivos do teste local.");
   if (config.paidModel && config.catalogScenario?.modelFailureAt?.length) throw new Error("Falha artificial de modelo não pertence ao lote pago.");
@@ -132,7 +132,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     }
     if ((config.shopify || requestedCase) && target.origin === `https://${shopHost}` && /^\/admin\/api\/[^/]+\/graphql.json$/.test(target.pathname)) {
       const body = JSON.parse(String(options?.body));
-      if (typeof body.query !== "string" || !/^query AltumLive(?:Product|Catalog)\(/.test(body.query)) throw new Error("Somente leitura de catalogo sintetico e permitida.");
+      if (typeof body.query !== "string" || !/^query AltumLive(?:Product|Catalog|CatalogAliases)\(/.test(body.query)) throw new Error("Somente leitura de catalogo sintetico e permitida.");
       const onlineStoreUrl = config.corpusCaseId === "shop-product-unpublished" ? null : productUrl;
       const requestRecord = { query: body.query, variables: body.variables, failed: failCatalog,
         fixturePrice: catalogPrice, fixtureOnlineStoreUrl: onlineStoreUrl, returnedProductIds: [] as string[] };
@@ -186,7 +186,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
     const store = config.catalogScenario?.store;
     await adminDb.collection("tenant_settings").doc(tenantId).set({ tenantId, name: store?.name ?? "Loja Aurora ficticia", businessProfileId: "ecommerce",
       ai: { enabled: true, conversationEngine: config.modelLedConversation ? "model_led_v1" : "legacy", assistantRole: "sales", agentName: store?.name ?? "Assistente Aurora", businessSummary: store?.summary ?? "Loja Shopify de roupas Aurora. Estoque e preco somente pela loja conectada.",
-        objective: "Ajudar com produtos e politica da loja sem impor reuniao.", voiceReplyEnabled: false, handoffNotifyEnabled: false,
+        objective: "Ajudar com produtos e politica da loja sem impor reuniao.", voiceReplyEnabled: false, handoffNotifyEnabled: false, pilotHandoffPaused: config.catalogScenario?.pilotHandoffPaused === true,
         ...(config.catalogScenario?.configuredSales ? {
           commercialBrain: { idealCustomer:store?.audience ?? "Compradores de roupas e presentes", proposalStyle:"Somente produtos conferidos na loja" },
           mandatoryQuestions:store?.singleVariant ? [] : ["Tamanho quando necessário"], escalationTopics:["Reembolso", "Atendimento humano"],
@@ -291,6 +291,12 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
         await adminDb.collection("chats").doc(catalogChatId).set({ tenantId, leadId: catalogLeadId, channelId, channel: "whatsapp",
           contactPhone: scenario.id === "purchase-link" ? purchaseBuyerPhone : "5511000000088", lastClientMessageAt: new Date() });
         await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, catalogChatId)).set({ tenantId, chatId: catalogChatId, aiEnabled: true });
+        const prior = config.catalogScenario?.priorExchange;
+        if (prior && !config.paidModel) {
+          const base = {tenantId,chatId:catalogChatId,leadId:catalogLeadId,type:"text"};
+          await adminDb.collection("messages").add({...base,sender:"client",text:prior.request,createdAt:new Date()});
+          await adminDb.collection("messages").add({...base,sender:"agent",text:prior.reply,status:"read",aiGenerated:true,createdAt:new Date()});
+        }
         for (const [index, text] of scenario.inputs.entries()) {
           if(config.audioFixtures && paidCallFailed) throw Error("Lote interrompido: "+paidErrors[0]);
           audioName=config.audioFixtures?.[index] || "";

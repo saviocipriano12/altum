@@ -113,6 +113,7 @@ export type TenantSettings = {
     objective?: string;
     responsiblePhone?: string;
     handoffNotifyEnabled?: boolean;
+    pilotHandoffPaused?: boolean;
     handoffNotifyPhones?: string[] | string;
     guardrails?: string[] | string;
     mandatoryQuestions?: string[] | string;

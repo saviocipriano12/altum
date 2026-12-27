@@ -296,6 +296,45 @@ export function modelListSubject(text:string, lastRequest:string, elapsedMs:numb
   return phrase.length>=3 && !/\d{5}/.test(phrase) ? phrase : null;
 }
 
+// Bind assent to the last delivered offer only. A seller's words cannot supply
+// a new product, size, recipient, purchase instruction or permission to send media.
+export function acceptedStoreLookup(text: string, history: readonly {
+  sender: string; text: string; deliveryStatus?: string | null;
+}[], offerAgeMs: number) {
+  if (!(offerAgeMs >= 0 && offerAgeMs <= 15 * 60_000)) return null;
+  const clean = (s: string) => normalize(s).replace(/[,.!?;:\s]+/g," ").trim();
+  const answer = clean(text).replace(/^(?:sim |claro )(?=pode )/, "").replace(/ (?:por favor|pfv|pf|por gentileza|pra mim|para mim)$/, "");
+  if (!/^(?:sim|claro|quero|quero sim|pode(?: sim)?|(?:pode |consegue |voce consegue )?(?:conferir|olhar|verificar|ver|consultar|buscar|pesquisar|procurar|checar)|confere|verifica|da uma olhada)$/.test(answer)
+      && !asksToSeeModels(text)) return null;
+  const offer = history.at(-1);
+  if (!offer || offer.sender !== "agent" || !["sent","delivered","read"].includes(offer.deliveryStatus || "")) return null;
+  const value = clean(offer.text);
+  if (/\b(?:nao|equipe|alguem|atendente|pessoa|vendedor\w*|humano|encaminh\w*|transfer\w*|cham\w*|pedido|pagamento|entrega|frete|agend\w*|desconto|foto\w*|link|compr\w*|reservar|ou)\b/.test(value)
+      || !/\b(?:confiro|verifico|consulto|busco|olho|pesquiso|procuro|vejo|checo|(?:posso|quer que eu|vou|consigo) (?:te |eu )?(?:conferir|confira|olhar|olhe|ver|veja|verificar|verifique|consultar|consulte|buscar|busque|procurar|procure|mostrar|mostre|checar|cheque))\b/.test(value)
+      || !/\b(?:modelos?|opcoes|catalogo|disponibilidade|disponiveis|estoque|versoes|loja|camisas?|camisetas?|uniformes?)\b/.test(value)) return null;
+  let skipped = false;
+  for (const row of history.slice(-10,-1).reverse()) {
+    if (row.sender === "agent") continue;
+    if (row.sender !== "client") return null;
+    if (asksToSeeModels(row.text) || /^(?:oi|ola|boa noite|boa tarde|bom dia|opa)$/.test(clean(row.text))) {
+      skipped = true;
+      continue;
+    }
+    const subject = modelListSubject("Quais modelos?", row.text, 0);
+    if (!subject) return null;
+    const named = namedGarmentSearch(subject);
+    const key = named || subject;
+    const canonical = (query: string) => normalize(alternativeGarmentTitle(query) || query);
+    const offered = namedGarmentSearch(offer.text);
+    if (offered && canonical(offered) !== canonical(key)) return null;
+    // Across greetings, require both parties to identify the same item.
+    if (skipped && !offered && !matchesNamedRequest(key, value)) return null;
+    if (!offered && /\b(?:camisas?|camisetas?|uniformes?)\b/.test(value) && !matchesNamedRequest(key, value)) return null;
+    return subject;
+  }
+  return null;
+}
+
 export function matchesNamedRequest(query:string, title:string) {
   const tokens=normalize(title).split(/[^a-z0-9]+/);
   const required=normalize(query).split(/[^a-z0-9]+/).filter(s=>s&&!/^(?:camisas?|camisetas?|uniformes?|de|do|da|dos|das)$/.test(s));

@@ -53,7 +53,7 @@ import { lookupConversationCatalog, saveConversationCatalogInterest } from "@/li
 import { serviceEngineFor, respectsServicePilot } from "@/lib/ai-service-pilot";
 import { resolveServiceTurn, serviceOpening, explicitPriceSearch } from "./service-agent";
 import { exclusiveTestNeedsHumanFallback } from "@/lib/ai-exclusive-test-safety";
-import { declinesOnlyLink, displayedChoice, asksToSeeModels, alternativeGarmentTitle, modelListSubject, matchesNamedRequest, pairedGarmentSearch, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, namedGarmentSearch, asksForModelSizes, alternateSizeInquiry, catalogSearchProposal, catalogTurnFallback, usableCommerceContext, selectedCatalogIntent, requestsSelectedPurchaseLink, requestsCatalogPhotos, productDimensionQuestion, collarInquiry, selectionRecap } from "@/lib/shopify-conversation-catalog";
+import { declinesOnlyLink, displayedChoice, asksToSeeModels, alternativeGarmentTitle, acceptedStoreLookup, modelListSubject, matchesNamedRequest, pairedGarmentSearch, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, namedGarmentSearch, asksForModelSizes, alternateSizeInquiry, catalogSearchProposal, catalogTurnFallback, usableCommerceContext, selectedCatalogIntent, requestsSelectedPurchaseLink, requestsCatalogPhotos, productDimensionQuestion, collarInquiry, selectionRecap } from "@/lib/shopify-conversation-catalog";
 import { waitingForExample, exerciseTask, quotedNarrative, simplePixQuestion, verifiedTrialQuestion } from "./voice-context";
 import { budgetScenario, namedMenuPrice, acceptsRecommendation, priceReference, giftDiscoveryQuestion, hasDiscoveryRequest, hasShoppingConstraints, isCoolingComparison, isMenuReference } from "@/lib/catalog-discovery";
 import { resolveConversationalChoice } from "@/lib/server/ai/conversation-core";
@@ -5695,7 +5695,11 @@ export async function handleIncomingMessage(
   const lastBuyer = catalogPreviousMessages.findLast(row=>row.sender==="client");
   const lastBuyerAt = toDate(lastBuyer?.createdAt);
   const repeatList = serviceProfile && modelCommerceContext?.choices?.length && rememberedCatalog?.searchQuery && asksToSeeModels(inboundText);
-  const listSubject = !repeatList && serviceProfile && !turnPolicy.resetCommercialTopic && lastBuyerAt && inboundReceivedAt &&
+  const offerAt = toDate(previousTurn?.createdAt);
+  const acceptedLookup = serviceProfile && !turnPolicy.resetCommercialTopic && !customerSetsTiming &&
+    previousDeliveredReply && offerAt && inboundReceivedAt
+    ? acceptedStoreLookup(inboundText, catalogPreviousMessages, inboundReceivedAt.getTime() - offerAt.getTime()) : null;
+  const listSubject = acceptedLookup || !repeatList && serviceProfile && !turnPolicy.resetCommercialTopic && lastBuyerAt && inboundReceivedAt &&
     modelListSubject(inboundText,lastBuyer?.text || "",inboundReceivedAt.getTime()-lastBuyerAt.getTime());
   const namedItemRead = serviceProfile && (namedGarmentSearch(inboundText) || pairedGarmentSearch(inboundText));
   const menuRead = serviceProfile && modelCommerceContext && (declinesOnlyLink(inboundText) || displayedChoice(inboundText,rememberedCatalog) ||
@@ -6807,6 +6811,21 @@ await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: 
   if (choice.decision === "handoff" || plannerDecision.decision === "handoff") {
     if (!(await isLatestCoordinatedConversationTurn({ tenantId, chatId, messageId }))) {
       return { decision: "skip", reason: "superseded_before_handoff" };
+    }
+    // The owner can suspend transfers while evaluating the single-chat pilot.
+    // Never replace a required escalation with an unverified sales answer.
+    if (aiConfig.rollout.exclusiveTest?.chatIds.length === 1 &&
+        aiConfig.rollout.exclusiveTest.chatIds[0] === chatId &&
+        aiConfig.rollout.exclusiveTest.tenantId === tenantId && tenantSettings.ai?.pilotHandoffPaused === true) {
+      const reason = "pilot_handoff_paused";
+      await saveAiLog({
+        logDocId, tenantId, chatId, messageId, leadId, decision: "skip", reason, inboundText,
+        outboundText: "", toolCalls: ["tenant_settings.ai.pilotHandoffPaused"],
+        provider: effectiveProvider, model: effectiveModel, latencyMs: Date.now() - startedAt,
+        tier: aiConfig.tier, autonomyMode: aiConfig.autonomyMode, reasoningLevel: aiConfig.reasoningLevel,
+        responseStyle: aiConfig.responseStyle,
+      });
+      return { decision: "skip", reason };
     }
     const conversationLink = buildConversationLink(tenantId, chatId);
     const summaryBullets = summarizeForResponsible(conversation);
