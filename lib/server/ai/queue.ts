@@ -1032,6 +1032,27 @@ export async function processAiJobAfterSettle(
     await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
   }
 
+  if (options?.source === "webhook_whatsapp" && normalizedJobId) {
+    // Never launch a cross-tenant drain for a busy WhatsApp turn. Recheck
+    // only the same still-pending job if another turn temporarily owns the
+    // chat. The transactional claim remains the sole authority to execute.
+    const start = Date.now();
+    for (const pause of [0, 450, 1100, 2400, 4500, 7000]) {
+      if (pause) await new Promise<void>(resolve => setTimeout(resolve, pause));
+      const direct = await processAiJobNow(normalizedJobId);
+      if (direct) {
+        console.info("[whatsapp-inbound] settled", {
+          durationMs: Date.now() - start, ok: direct.ok, skipped: direct.skipped, retried: direct.retried,
+        });
+        return direct;
+      }
+      const current = (await adminDb.collection("jobs").doc(normalizedJobId).get()).data();
+      if (current?.type !== JOB_TYPE || current.status !== "pending") return null;
+    }
+    console.warn("[whatsapp-inbound] still pending after targeted retries");
+    return null;
+  }
+
   const direct = await processAiJobNow(jobId);
   if (direct) return direct;
   await kickAiQueueNow({ limit: 8, drain: true, maxBatches: 4, timeoutMs: 18_000 });

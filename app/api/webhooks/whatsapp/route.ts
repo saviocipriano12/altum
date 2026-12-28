@@ -10,7 +10,7 @@ import {
   verifyMetaSignature,
 } from "@/app/lib/server/whatsapp-channel";
 import { normalizePhone, normalizePhoneBR } from "@/app/lib/server/phone";
-import { processAiJobAfterSettle, triggerAiQueueWorker } from "@/lib/server/ai/queue";
+import { processAiJobAfterSettle } from "@/lib/server/ai/queue";
 import { observeCommittedInboundMessage } from "@/lib/server/commercial-os/observation-job";
 import { runQueuedCommercialCaseWork } from "@/lib/server/commercial-os/case-work-queue";
 import { cacheInboundMessageMedia } from "@/lib/server/ai/multimodal";
@@ -625,7 +625,8 @@ async function persistGenericWhatsAppInbound(input: {
   if (!dispatch) throw new Error("INBOUND_ADMISSION_MISSING");
   const queue = dispatch.queue;
   if (queue) {
-    triggerAiQueueWorker({ limit: 8, drain: true });
+    // Keep the claim inside the awaited post-response callback. A detached
+    // drain can claim it first and freeze once the webhook returns.
     after(() => processAiJobAfterSettle(queue.jobId, { source: "webhook_whatsapp" }));
   }
 
@@ -1163,7 +1164,8 @@ async function processOneWebhook(req: Request, originalRaw?: string, fragment?: 
       return NextResponse.json({ status: "ok_opt_out", chatId, tenantId, phoneNumberId: channel.phoneNumberId });
     }
 
-    if (queue) triggerAiQueueWorker({ limit: 8, drain: true });
+    // Only the awaited task below wakes this job. Independent recovery is
+    // handled by the durable queue, not competing timers on this request.
     after(async () => {
       if (mediaCacheSource && ["audio", "image", "video", "document"].includes(String(mediaMeta.type || "").toLowerCase())) {
         await cacheInboundMessageMedia({

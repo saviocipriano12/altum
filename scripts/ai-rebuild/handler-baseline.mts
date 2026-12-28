@@ -17,7 +17,7 @@ export const SUPPORTED_CORPUS_HANDLER_CASES = DEVELOPMENT_HANDLER_CASE_IDS;
 /** Run in a dedicated process: this diagnostic temporarily replaces env/fetch. */
 export async function collectHandlerBaseline(config: { shopify?: boolean; corpusCaseId?: string; paidModel?: boolean; serviceProfile?:ServiceProfile; humanTakeover?: boolean; modelLedConversation?: boolean; conversationPrelude?: string[]; invalidInitialCatalogPlan?: boolean;
   audioFixtures?: Record<number,string>; progress?: (row: Record<string,unknown>)=>void;
-  catalogScenario?: { id: string; inputs: string[]; productNames: string[]; reception?: {agent:string;brand:string;contactName?:string}; pilotHandoffPaused?: boolean; priorExchange?: {request:string;reply:string}; productTags?: string[][]; productPrices?: string[];
+  catalogScenario?: { id: string; inputs: string[]; productNames: string[]; viaWhatsappQueue?: boolean; reception?: {agent:string;brand:string;contactName?:string}; pilotHandoffPaused?: boolean; priorExchange?: {request:string;reply:string}; productTags?: string[][]; productPrices?: string[];
     store?: { name:string; summary:string; audience:string; tags:string[]; singleVariant?:boolean }; productUrls?: string[]; configuredSales?: boolean; mockPlans?: Record<string, Record<string, unknown>>; ageBeforeTurn?: Record<number, number>; modelFailureAt?: number[] } } = {}) {
   if (config.paidModel && config.catalogScenario?.mockPlans) throw new Error("Planos simulados são exclusivos do teste local.");
   if (config.paidModel && config.catalogScenario?.modelFailureAt?.length) throw new Error("Falha artificial de modelo não pertence ao lote pago.");
@@ -313,7 +313,7 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
           // The first three fragments never own a reply, as with a real settled
           // queue. They remain durable sources for the last message's handler.
           if (config.corpusCaseId === "shop-fragmented-selection" && index < scenario.inputs.length - 1) continue;
-          await adminDb.collection("ai_conversation_turns").doc(getConversationTurnDocId(tenantId, catalogChatId)).set({ tenantId, chatId: catalogChatId, latestMessageId: messageId });
+          if (!config.catalogScenario?.viaWhatsappQueue) await adminDb.collection("ai_conversation_turns").doc(getConversationTurnDocId(tenantId, catalogChatId)).set({ tenantId, chatId: catalogChatId, latestMessageId: messageId });
           pendingResponse = "Nao tenho uma consulta confirmada para afirmar disponibilidade.";
           const ageDays = config.catalogScenario?.ageBeforeTurn?.[index];
           let agedDays = 0;
@@ -388,7 +388,18 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
             ? await runColdHandlerTurn({ tenantId, chatId: catalogChatId, messageId }, globalThis.fetch) : null;
           lastDeliveryMs = 0;
           const turnStartedAt = Date.now();
-          const result = cold !== null ? cold.result : await handleIncomingMessage({ tenantId, chatId: catalogChatId, messageId });
+          const runQueuedTurn = async () => {
+            if (config.paidModel || cold) throw Error("Queue tests require the isolated local handler");
+            const { enqueueIncomingMessageJob, processAiJobAfterSettle } = await import("../../lib/server/ai/queue.ts");
+            const source = "webhook_whatsapp";
+            const job = await enqueueIncomingMessageJob({tenantId, chatId: catalogChatId, messageId, source});
+            await processAiJobAfterSettle(job.jobId, {source});
+            const saved = (await adminDb.collection("jobs").doc(job.jobId).get()).data();
+            if (saved?.status !== "done" || saved.attempts !== 1) throw Error("Queue did not finish once: " + saved?.status + " " + saved?.lastReasonCode);
+            return {decision:saved.decision, reason:saved.decisionReason};
+          };
+          const result = config.catalogScenario?.viaWhatsappQueue ? await runQueuedTurn() :
+            cold !== null ? cold.result : await handleIncomingMessage({ tenantId, chatId: catalogChatId, messageId });
           const currentChat = (await adminDb.collection("chats").doc(catalogChatId).get()).data();
           const currentLead = (await adminDb.collection("leads").doc(catalogLeadId).get()).data();
           const memory = (await adminDb.collection("ai_lead_memory").doc(tenantId+"_"+catalogLeadId).get()).data();
