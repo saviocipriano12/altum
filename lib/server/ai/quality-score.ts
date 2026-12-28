@@ -53,6 +53,7 @@ function wordOverlapRatio(current: string, previous: string) {
 }
 
 type QualityInput = {
+  catalogStatus?: string;
   inboundText: string;
   outboundText: string;
   blockedReasons?: readonly string[];
@@ -152,16 +153,22 @@ export function scoreAltumConversationQuality(input: QualityInput): AltumQuality
     notes.push("ecoou_mensagem_do_lead");
   }
 
-  if (input.plan.decision === "handoff") {
-    score += input.plan.confidence >= 0.75 ? 0.04 : -0.02;
-    notes.push("handoff_controlado");
-  }
+  if (input.plan.decision === "handoff") notes.push("handoff_planejado");
 
   if (input.plan.decision === "ask_more" && questionMarks === 1 && outbound.length <= 260) {
     score += 0.05;
     notes.push("qualificacao_enxuta");
   }
 
+  if (input.catalogStatus && ["lookup_unavailable","product_photos_unavailable","product_required","alias_unresolved",
+      "product_not_located","search_incomplete","unknown","unpublished","not_found","incomplete","stale"].includes(input.catalogStatus)) {
+    for (const label of ["progrediu_estado","proximo_passo_definido","qualificacao_enxuta","oferta_sugerida"]) {
+      const index = notes.indexOf(label);
+      if (index !== -1) notes.splice(index,1);
+    }
+    notes.push("consulta_nao_resolvida");
+    score = Math.min(score, 0.45);
+  }
   if (input.blockedReasons?.length) {
     score = Math.min(score, 0.49);
     notes.push("Resposta corrigida por falta de comprovação ou restrição de atendimento.");

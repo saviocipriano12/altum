@@ -45,12 +45,23 @@ export function shopifyAudienceSearchClause(value: string): string | null {
   const audience = catalogAudienceTerm(value);
   if (!audience) return null;
   const roots = audience === "male" ? ["masculin", "men", "male"] : ["feminin", "women", "female"];
-  return `(${[...roots, "unissex", "unisex"].flatMap(root => [`title:${root}*`, `tag:${root}*`]).join(" OR ")})`;
+  // Shopify matches tags literally. A title prefix does not imply tag prefixes work.
+  const tags = audience === "male"
+    ? ["masculina","masculino","masculinas","masculinos","masculin","homem","homens","men","male"]
+    : ["feminina","feminino","femininas","femininos","feminin","mulher","mulheres","women","female"];
+  const titles = [...roots, "unissex", "unisex"].map(root => `title:${root}*`);
+  return "(" + [...titles, ...[...tags,"unissex","unisex"].map(tag => `tag:${tag}`)].join(" OR ") + ")";
+}
+
+export function withoutAudienceTerms(query: string) {
+  return query.split(/\s+/).filter(word => !catalogAudienceTerm(word) && !evidence(word).unisex).join(" ");
 }
 /** Absence of "feminina" never proves "masculina". A merchant must identify
  * the audience in a title or complete tags. Contradictory labels stay excluded. */
 export function matchesCatalogAudience(product: Pick<LiveCatalogProduct, "name" | "tags" | "tagsComplete">, request: string) {
   const { include, exclude } = audienceConstraints(request);
+  const child = /\b(?:infantil|infantis|juvenil|kids?|criancas?|junior|bebe|meninos?|meninas?)\b/;
+  if (include.size && !child.test(fold(request)) && child.test(fold([product.name,...(product.tags || [])].join(" ")))) return false;
   if (!include.size && !exclude.size) return true;
   const title = evidence(product.name), tags = evidence((product.tags || []).join("\n"));
   const male = title.male || tags.male, female = title.female || tags.female;

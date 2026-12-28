@@ -116,6 +116,7 @@ function detectObjectionType(inboundText: string, extractedFields?: Record<strin
 }
 
 function detectIntent(input: {
+  llmReason?: string | null;
   inboundText: string;
   messageType?: string | null;
   trustedAudioText?: boolean;
@@ -136,7 +137,8 @@ function detectIntent(input: {
   if (requestsHumanHandoff(input.inboundText)) return "request_human";
   const turnKind = classifyConversationTurn(input.inboundText, messageType, input.trustedAudioText).kind;
   if (turnKind === "decision_pause" || turnKind === "customer_callback") return turnKind;
-  if (/^(oi|ola|bom dia|boa tarde|boa noite)\b/.test(normalized)) return "greeting";
+  if (input.extractedFields?.activeTopic && /^shopify_live_/.test(input.llmReason || "")) return "product_inquiry";
+  if (/^(oi|ola|bom dia|boa tarde|boa noite)(?: tudo bem)?[!?. ,]*$/.test(normalized)) return "greeting";
   if (/\b(como voce esta|como voce ta|como vai|tudo bem|tudo certo)\b/.test(normalized)) return "relational";
   if (/\b(obrigad|valeu)\b/.test(normalized)) return "thanks";
   if (/\b(kkk|haha|hehe|beleza|show|massa)\b/.test(normalized)) return "light_small_talk";
@@ -396,6 +398,7 @@ export function deriveOperationalPlan(input: DeriveOperationalPlanInput): AltumP
   const stateBefore = (input.runtimeState?.stage || "greeting") as AltumConversationStage;
   const latestClientType = sanitizeText(input.messageType || lastClientMessage(input.conversation)?.type, 40).toLowerCase();
   const intent = detectIntent({
+    llmReason: input.llmReason,
     inboundText,
     messageType: latestClientType,
     trustedAudioText: input.trustedAudioText,

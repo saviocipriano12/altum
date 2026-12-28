@@ -206,6 +206,8 @@ export function composeAiResponse(input: {
   verifiedInventory?: boolean;
   catalogProductNames?: string[];
   catalogAliasVerified?: boolean;
+  handoffUnavailable?: boolean;
+  verifiedTitleQuery?: string;
   verifiedPayment?: boolean;
   verifiedDelivery?: boolean;
   allowConversationParts?: boolean;
@@ -588,7 +590,7 @@ export function composeAiResponse(input: {
   }
 
   // Availability by itself is not evidence for the product the buyer named.
-  const requested=namedGarmentSearch(input.inboundText || "");
+  const requested=input.verifiedTitleQuery || namedGarmentSearch(input.inboundText || "");
   if(requested && !isHandoff && !input.verifiedExecution && !input.catalogAliasVerified && !blockedReasons.length){
     const rows=String(input.draftText || "").split("\n").filter(line=>/^\s*\d+[.)]\s+/.test(line));
     const names=input.catalogProductNames?.filter(Boolean) || [];
@@ -601,6 +603,20 @@ export function composeAiResponse(input: {
     }
   }
 
+  if (input.handoffUnavailable) {
+    // Retain confirmed facts and safety instructions, suppress unavailable next steps.
+    const sentences = text.split(/(?<=[.!?])\s+(?=[A-ZÀ-Ú])/u);
+    const kept = sentences.filter(sentence => {
+      const value = comparable(sentence);
+      return !(/\b(equipe|vendedor|vendedora|atendente|pessoa|humano|humana|responsavel|especialista|time)\b/.test(value) &&
+        /\b(cham\w*|pedir|passar|acion\w*|solicitar|avis\w*|encaminh\w*|transfer\w*|verificar|confir\w*|confer\w*|apoio|retorn\w*|falar|esclarecer)\b/.test(value)) &&
+        !/\b(vou|ja|posso|quer que eu) (te )?(transferir|encaminhar|transferi|encaminhei)\b/.test(value);
+    });
+    if (kept.length !== sentences.length) {
+      text = kept.join(" ") || "Não consegui confirmar essa informação. O atendimento humano está pausado.";
+      transformations.push("pilot_handoff_unavailable");
+    }
+  }
   const parts = input.allowConversationParts && channel === "whatsapp" && !input.audioDelivery &&
     !blockedReasons.length && input.decision === "respond" && !input.customerUpdate && !input.handoffResult
     ? conversationalParts(text) : null;

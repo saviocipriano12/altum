@@ -1,3 +1,4 @@
+import { scoreAltumConversationQuality } from "../lib/server/ai/quality-score.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { deriveOperationalPlan } from "../lib/server/ai/operational-plan.ts";
@@ -357,4 +358,16 @@ test("papel consultivo respeita pedido explicito de proposta", () => {
   assert.equal(plan.intent, "proposal_interest");
   assert.equal(plan.responseGoal, "move_to_next_step");
   assert.equal(plan.nextAction, "preparar_proposta_comercial");
+});
+
+test("a greeting with a product request counts as shopping, a failed lookup is not progress", () => {
+  const inboundText="Boa tarde, estou procurando uma camisa do Flamengo masculina você tem ?";
+  const plan=deriveOperationalPlan(buildInput({inboundText, llmReason:"shopify_live_alias_unresolved",
+    extractedFields:{activeTopic:"camisa flamengo masculina"}}));
+  assert.equal(plan.intent,"product_inquiry");
+  const quality=scoreAltumConversationQuality({inboundText, plan, runtimeState:null,
+    outboundText:"Não consegui confirmar esse modelo. Quer ver outros?", catalogStatus:"alias_unresolved"});
+  assert.ok(quality.score<=0.45);
+  assert.ok(quality.notes.includes("consulta_nao_resolvida"));
+  assert.ok(!quality.notes.includes("proximo_passo_definido"));
 });

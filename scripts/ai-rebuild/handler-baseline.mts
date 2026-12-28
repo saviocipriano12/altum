@@ -389,11 +389,14 @@ export async function collectHandlerBaseline(config: { shopify?: boolean; corpus
           const result = cold !== null ? cold.result : await handleIncomingMessage({ tenantId, chatId: catalogChatId, messageId });
           const currentChat = (await adminDb.collection("chats").doc(catalogChatId).get()).data();
           const currentLead = (await adminDb.collection("leads").doc(catalogLeadId).get()).data();
+          const memory = (await adminDb.collection("ai_lead_memory").doc(tenantId+"_"+catalogLeadId).get()).data();
           catalogTurns.push({ caseId: scenario.id, index, inputText: text, result, agedDays, requests: catalogRequests.slice(lookupBefore), delivered: delivered.slice(deliveryBefore),
             worker: cold ? { pid: cold.workerPid, bootId: cold.bootId, execution: "fresh_process" as const } : null,
             modelRequests: modelRequests.slice(modelBefore),
             elapsedMs: Date.now() - turnStartedAt, toDeliveryMs: lastDeliveryMs ? lastDeliveryMs - turnStartedAt : null,
             aiEnabled: (await adminDb.collection("chat_state").doc(getChatStateDocId(tenantId, catalogChatId)).get()).get("aiEnabled") ?? null,
+            topic: memory?.activeTopic ?? null, summary: memory?.memorySummary ?? null, intent: memory?.dominantIntent ?? null,
+            inquiry: currentLead?.commerceInquiry ?? null,
             context: currentChat?.commerceConversationContext ?? null, interest: currentLead?.commerceInterest ?? null,
             stage: currentLead?.pipelineStage ?? null });
           config.progress?.({index, text, toDeliveryMs:lastDeliveryMs?lastDeliveryMs-turnStartedAt:null, audio:config.audioFixtures?.[index] && audioReceipts.at(-1)?.name===config.audioFixtures[index]?audioReceipts.at(-1):null,ms:Date.now()-turnStartedAt,

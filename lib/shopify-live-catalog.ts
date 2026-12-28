@@ -1,4 +1,4 @@
-import { matchesCatalogAudience, shopifyAudienceSearchClause } from "./catalog-product-audience";
+import { matchesCatalogAudience, shopifyAudienceSearchClause, withoutAudienceTerms } from "./catalog-product-audience";
 // Pure, read-only contract shared by provider, diagnostics and future AI tools.
 export type LiveCatalogVariant = {
   id: string;
@@ -181,13 +181,25 @@ export async function queryShopifyLiveCatalog(
   const productId = input.productId?.trim();
   if (productId && !/^gid:\/\/shopify\/Product\/\d+$/.test(productId)) throw new Error("commerce_catalog_product_id_invalid");
   if (!productId) {
-    const data = await request(`query AltumLiveCatalog($query: String!) {
+    const document = `query AltumLiveCatalog($query: String!) {
       shop { currencyCode primaryDomain { url } }
       products(first: 6, query: $query) { pageInfo { hasNextPage } nodes { ${SHOPIFY_LIVE_PRODUCT_FIELDS} } }
-    }`, { query: input.browse === true ? "status:active" : buildShopifyCatalogSearch((input.query || "").slice(0, 300)) });
-    const catalog = normalizeShopifyLiveCatalog(data, input.connectionId, new Date().toISOString());
-    if (!input.browse && input.query) catalog.products = catalog.products.filter(product => matchesCatalogAudience(product, input.query!));
-    return catalog;
+    }`;
+    const phrase = (input.query || "").slice(0, 300).trim();
+    const lookup = async (query: string) => {
+      const data = await request(document, {query});
+      const catalog = normalizeShopifyLiveCatalog(data, input.connectionId, new Date().toISOString());
+      if (!input.browse && phrase) catalog.products = catalog.products.filter(p => matchesCatalogAudience(p, phrase));
+      return catalog;
+    };
+    if (input.browse) return lookup("status:active");
+    const exact = await lookup(buildShopifyCatalogSearch(phrase));
+    // One bounded retry for merchant labels that are not searchable as tags.
+    // Broaden retrieval only. Reapply the original customer criteria to every result.
+    const title = withoutAudienceTerms(phrase);
+    if (exact.products.length || title === phrase || !title || !exact.productsComplete) return exact;
+    const retry = await lookup(buildShopifyCatalogSearch(title));
+    return retry.products.length ? retry : exact;
   }
 
   const data = record(await request(SHOPIFY_EXACT_LIVE_PRODUCT_QUERY, { id: productId, cursor: null }));

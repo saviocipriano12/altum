@@ -5,7 +5,7 @@ export type JourneyTaskOccurrence = {
   leadGeneration: string; leadCreatedAtMs: number; chatGeneration: string; chatCreatedAtMs: number;
   messageCreatedAtMs: number; occurredAtMs: number; selectionId?: string;
 };
-export type JourneyTaskResolution = { status: "done" | "canceled"; reason: "reply_registered" | "customer_replied" | "waiting_restarted" };
+export type JourneyTaskResolution = { status: "done" | "canceled"; reason: "newer_inbound" | "reply_registered" | "customer_replied" | "waiting_restarted" };
 
 function generation(value: unknown) {
   if (typeof value === "string") return value;
@@ -17,7 +17,7 @@ function generation(value: unknown) {
 
 /** Only routine, untouched reminders have an automatic completion meaning.
  * A message never proves that a proposal, meeting, payment or promise happened. */
-export function resolveJourneyTask(task: Record<string, unknown>, taskCreatedAtMs: number, event: JourneyTaskOccurrence): JourneyTaskResolution | null {
+export function resolveJourneyTask(task: Record<string, unknown>, taskCreatedAtMs: number, event: JourneyTaskOccurrence, replacingReply = false): JourneyTaskResolution | null {
   if (task.tenantId !== event.tenantId || task.leadId !== event.leadId || task.status !== "pending" || task.source !== "crm_automation" ||
       Number(task.version || 1) !== 1 || task.updatedBy || task.updatedByName || task.completedAt || task.canceledAt) return null;
   const reason = String(task.reasonCode || "");
@@ -38,7 +38,9 @@ export function resolveJourneyTask(task: Record<string, unknown>, taskCreatedAtM
   } else if (reason !== "sales_journey_send_first_contact") return null;
   if (task.sourceMessageId === event.messageId) return null;
   if (event.sender === "client") {
-    return reason === "sales_journey_reply_now" ? null : { status: "canceled", reason: "customer_replied" };
+    if (reason === "sales_journey_reply_now") return replacingReply && task.sourceMessageId && task.sourceChatId === event.chatId
+      ? { status:"canceled", reason:"newer_inbound" } : null;
+    return { status: "canceled", reason: "customer_replied" };
   }
   if (reason === "sales_journey_wait_for_reply") return { status: "canceled", reason: "waiting_restarted" };
   return reason === "sales_journey_send_first_contact" || reason === "sales_journey_reply_now" || reason === "sales_journey_follow_up"

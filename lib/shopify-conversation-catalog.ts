@@ -38,6 +38,7 @@ export type CommerceConversationTurn = {
   alternateSizes?: string[];
   needsInterpretation?: boolean;
   recoveryQuery?: string;
+  verifiedTitleQuery?: string;
   productDescription?: string;
   catalogMedia?: import("./server/ai/catalog-media-outbox").CatalogMediaRequest[];
 };
@@ -352,7 +353,7 @@ export function namedUniformChoice(text:string, menu?:CommerceConversationContex
 // Do not turn a refusal, an ambiguous gift, or a support request into a search.
 export function namedGarmentSearch(text: string) {
   if (isProtectedCommerceTurn(text) || /\b(?:rasgou|devolv\w*|devolucao|defeito|vendedor\w*|atendente|humano|pix|pagar|pagamento|menina|menino|crianca|anos)\b/.test(normalize(text))) return null;
-  text=correctedGarment(text);
+  text=correctedGarment(text).replace(/\b(camisas?|camisetas?|uniformes?)\s+(masculin[ao]|feminin[ao]|unissex)\s+(d[ao]s?)\s+([\p{L}\d-]+(?: +[\p{L}\d-]+){0,5}?)(?=\s+(?:voc[eê]s?|tem|no|em|tamanho|para|por|com|e|dispon[ií]vel)\b|[?!,.]|$)/iu,"$1 $3 $4 $2");
   if(garmentConstraints(text).ambiguous)return null;
   const value = normalize(text);
   if (isProtectedCommerceTurn(text) || /\b(?:nao|sem|exceto|menos|esquece|desiste|trocar|cancel\w*|comprei|ou|mas|ja tenho|compar\w*)\b/.test(value)
@@ -461,7 +462,7 @@ export function selectedCatalogIntent(text: string): SelectedCatalogIntent | nul
   // A complete, unambiguous correction still refers to the bound product.
   // The anchored grammar cannot consume a new product, multiple recipients or
   // a size question. A rejected suffix must never override the chosen size.
-  const size = value.match(/^(?:(?:na verdade|corrigindo|mudei de ideia) )?(?:(?:eu )?(?:quero|prefiro|vou querer|pode ser|fica|e|seria) )?(?:o )?(?:tamanho (?:(?:certo|correto) (?:e )?)?)?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: nao (?:o )?(?:tamanho )?(?:pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl))?(?: por favor)?$/);
+  const size = value.match(/^(?:(?:na verdade|corrigindo|mudei de ideia) )?(?:(?:eu )?(?:quero|prefiro|uso|visto|vou querer|pode ser|fica|e|seria) )?(?:o )?(?:tamanho (?:(?:certo|correto) (?:e )?)?)?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?: nao (?:o )?(?:tamanho )?(?:pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl))?(?: por favor)?$/);
   if (size && !text.includes("?")) return { kind: "size", value: size[1].toUpperCase() };
   const revision = value.match(/^(?:opa )?(?:e |era )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl) na verdade(?: (?:corrige|troca)(?: pra mim| por favor)?)?$/);
   if (revision && !text.includes("?")) return { kind: "size", value: revision[1].toUpperCase() };
@@ -474,6 +475,7 @@ export function selectedCatalogIntent(text: string): SelectedCatalogIntent | nul
     return { kind: "defer" };
   }
   if (/^(?:(?:eu )?(?:quero|vou|podemos|pode|vamos) (?:comprar|fechar|levar)(?: agora)?|vou levar (?:essa|esse|esta|este)|fechado)$/.test(value)) return { kind: "recheck", priceQuestion: false };
+  if (/^(?:quanto (?:fica|custa|sai)|qual (?:e )?o (?:valor|preco))(?: dess[ae])?$/.test(value)) return {kind:"recheck",priceQuestion:true};
   if (/^(?:ainda (?:esta|e|vale) (?:aquele|esse|o mesmo) (?:valor|preco)|(?:continua|ficou) (?:o mesmo|no mesmo) (?:valor|preco))$/.test(value)) {
     return { kind: "recheck", priceQuestion: true };
   }
@@ -730,7 +732,7 @@ export function displayedChoice(text:string, context?:CommerceConversationContex
   const options=context?.pendingProducts || context?.shownOptions;
   if (!options?.length || !context || (!context.pendingProducts && !options.some(p=>p.id===context.productId))) return null;
   const value=normalize(text).replace(/[,.!]+$/g,"").replace(/,\s*/g," ").replace(/\s+/g," ").trim();
-  const pick=value.match(/^(?:(?:eu )?(?:quero|prefiro|gostei d[ao]|fico com|vou querer) )?(?:[ao] )?(?:(?:modelo|opcao|numero) )?(primeir[ao]|segund[ao]|terceir[ao]|quart[ao]|[1-4])(?: (?:opcao|modelo))?(?: (?:no |na )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl|[2-4]gg))?(?: por favor)?$/);
+  const pick=value.match(/^(?:agora )?(?:(?:eu )?(?:quero|prefiro|gostei d[ao]|fico com|vou querer) )?(?:[ao] )?(?:(?:modelo|opcao|numero) )?(primeir[ao]|segund[ao]|terceir[ao]|quart[ao]|[1-4])(?: (?:opcao|modelo))?(?: (?:no |na )?(?:tamanho )?(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl|[2-4]gg))?(?: por favor)?$/);
   if (!pick || (!context.pendingProducts && !pick[2] && /^\d$/.test(pick[1]))) return null;
   const index=menuChoice(pick[1]);
   if (typeof index!=="number" || !options[index])return null;

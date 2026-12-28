@@ -5687,7 +5687,7 @@ export async function handleIncomingMessage(
     (namedMenuPrice(inboundText) || isCoolingComparison(inboundText) || priceReference(inboundText) || isMenuReference(inboundText) && /diferen[çc]a/i.test(inboundText) ||
       (rememberedCatalog.recommendedProductId && acceptsRecommendation(inboundText)));
   const explicitSelectionRead = Boolean(serviceProfile && modelCommerceContext?.product && !rememberedCatalog?.pendingProducts &&
-    (asksForModelSizes(inboundText) || collarInquiry(inboundText) || alternateSizeInquiry(inboundText) || budgetScenario(inboundText) || requestsSelectedPurchaseLink(inboundText, rememberedCatalog) ||
+    (boundIntent?.kind === "recheck" || asksForModelSizes(inboundText) || collarInquiry(inboundText) || alternateSizeInquiry(inboundText) || budgetScenario(inboundText) || requestsSelectedPurchaseLink(inboundText, rememberedCatalog) ||
       (boundIntent?.kind === "size" && /\b(?:valor|pre[çc]o)\b/i.test(inboundText) &&
         Object.entries(modelCommerceContext.selection).some(([key,val])=>/^(?:tamanho|size)$/i.test(key) && val.toUpperCase()===boundIntent.value))));
   const namedOffer = serviceProfile && !rememberedCatalog && /\b(?:curso|produto|modelo)\s+/i.test(inboundText)
@@ -5713,8 +5713,17 @@ export async function handleIncomingMessage(
     (listSubject || namedItemRead || menuRead || namedOffer || guidedSize || explicitSelectionRead || boundMenuRead || boundIntent?.kind === "size" || boundIntent?.kind === "purchase_link" ||
       (modelCommerceContext?.product && !rememberedCatalog?.pendingProducts && productDimensionQuestion(inboundText))) &&
     (listSubject || namedItemRead || menuRead || namedOffer || guidedSize || explicitSelectionRead || Boolean(usableCommerceContext(rememberedCatalog)));
+  const pilotHandoffPaused = aiConfig.rollout.exclusiveTest?.chatIds.length === 1 &&
+    aiConfig.rollout.exclusiveTest.chatIds[0] === chatId &&
+    aiConfig.rollout.exclusiveTest.tenantId === tenantId && tenantSettings.ai?.pilotHandoffPaused === true;
+  let catalogReadMs = 0, catalogReads = 0;
+  const readStore = async (request: Parameters<typeof lookupConversationCatalog>[0]) => {
+    const begin = Date.now();
+    try { return await lookupConversationCatalog(request); }
+    finally { catalogReads++; catalogReadMs += Date.now() - begin; }
+  };
   const resolutionStartedAt = Date.now();
-  let liveCatalogTurn = (modelLedConversation && !directStoreRead) || confirmedTeamHandoff || appointmentChange || customerSetsTiming ? null : await lookupConversationCatalog({
+  let liveCatalogTurn = (modelLedConversation && !directStoreRead) || confirmedTeamHandoff || appointmentChange || customerSetsTiming ? null : await readStore({
     tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
     inboundText:listSubject || inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
     previousMessages: listSubject ? [] : catalogPreviousMessages, requestedSize:listSubject ? undefined : guidedSize,
@@ -5779,18 +5788,19 @@ export async function handleIncomingMessage(
 
   const factRequest = detectVerifiedCommercialFactRequest(inboundText);
   const verifiedFactKind = factRequest==="price" && quotedNarrative(Boolean(exercise),inboundText) ? null : factRequest;
-  const mayUseServiceFact = serviceProfile && (messageType.toLowerCase()==="text" || trustedAudioText) && !customerSetsTiming &&
+  const mayOpenService = serviceProfile && (messageType.toLowerCase()==="text" || trustedAudioText) && !customerSetsTiming &&
     !meetingRequest && !confirmedTeamHandoff && !turnPolicy.resetCommercialTopic && !shouldHandoff(inboundText) &&
     !matchesEscalationTopic(inboundText,aiConfig.escalationTopics) && specialistExecution.taskKind!=="human_handoff" &&
-    specialistExecution.allowedTools.includes("knowledge_read") && knowledge.complete;
-  const opening = mayUseServiceFact && !exercise && !liveCatalogTurn ?
+    specialistExecution.allowedTools.includes("knowledge_read");
+  const mayUseServiceFact = mayOpenService && knowledge.complete;
+  const opening = mayOpenService && !exercise && !liveCatalogTurn ?
     serviceOpening(inboundText,previousBuyerText,hoursSinceLastConfirmedMessage,agentDisplayName) : null;
-  const serviceFact = mayUseServiceFact && !exercise ? opening || verifiedTrialQuestion(inboundText,knowledge.facts) ||
+  const serviceFact = opening || (mayUseServiceFact && !exercise ? verifiedTrialQuestion(inboundText,knowledge.facts) ||
     (!verifiedFactKind && messageType.toLowerCase()==="text" ? waitingForExample(inboundText) : null) ||
     (modelCommerceContext?.product && !verifiedFactKind ? selectionRecap(inboundText,rememberedCatalog) : null) ||
     (verifiedFactKind==="payment" && simplePixQuestion(inboundText) && modelCommerceContext?.product &&
      !hasVerifiedCommercialFactSource("payment",kbDocs) && !knowledge.facts.some(f=>/\bpix\b/i.test(f.content))
-      ? "Não tenho confirmação de que a loja aceita Pix. Confira as formas de pagamento antes de finalizar a compra." : null) : null;
+      ? "Não tenho confirmação de que a loja aceita Pix. Confira as formas de pagamento antes de finalizar a compra." : null) : null);
   const canUseKnowledgeQuestionReply = canUsePublishedReply && !meetingRequest && !directPublishedReply &&
     !confirmedTeamHandoff && !verifiedFactKind && countConversationQuestions(inboundText) <= 1 &&
     asksSpecificQuestion(inboundText);
@@ -5869,7 +5879,7 @@ export async function handleIncomingMessage(
       initial:{...llmResult,nextAction:llmResult.nextAction??undefined}, text:inboundText, history:[...catalogPreviousMessages.filter(t=>t.sender==="client").map(t=>t.text),inboundText].join("\n"),
       selected:Boolean(modelCommerceContext?.product),
       canRead:!exercise && specialistExecution.taskKind !== "human_handoff" && specialistExecution.allowedTools.includes("knowledge_read"),
-      read: async request => await lookupConversationCatalog({
+      read: async request => await readStore({
         tenantId, chatId, leadId, commercialSelectionId:catalogCommercialSelectionId,
         inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
         previousMessages:catalogPreviousMessages, hasReplied:conversation.some(item=>item.sender==="agent"),
@@ -5947,7 +5957,7 @@ export async function handleIncomingMessage(
     if (!customerSetsTiming && !conversationalOnlyIntent && ((!liveCatalogTurn && (explicitSizeUpdate || explicitLinkAcceptance || explicitPhotoRequest || proposedCatalogSearch)) || liveCatalogTurn?.needsInterpretation ||
         modelLedConversation && llmResult && (!llmResult.messageIntent || ["catalog_request", "media_request"].includes(llmResult.messageIntent)
           || llmResult.catalogContinuation || recheckBoundCatalogFact))) {
-      liveCatalogTurn = await lookupConversationCatalog({
+      liveCatalogTurn = await readStore({
         tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
         inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
         previousMessages: catalogPreviousMessages,
@@ -5985,7 +5995,7 @@ export async function handleIncomingMessage(
       if (replacement?.responseText && validation?.accepted) {
         llmResult = { ...replacement, ...usage, nextAction: validation.nextAction };
         if (!conversationalOnlyIntent && (replacement.catalogSearch || replacement.catalogContinuation || replacement.catalogBrowse)) {
-          liveCatalogTurn = await lookupConversationCatalog({ tenantId, chatId, leadId,
+          liveCatalogTurn = await readStore({ tenantId, chatId, leadId,
             commercialSelectionId: catalogCommercialSelectionId, inboundText,
             context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
             previousMessages: catalogPreviousMessages, hasReplied: conversation.some(item => item.sender === "agent"),
@@ -6113,7 +6123,7 @@ export async function handleIncomingMessage(
     modelCommerceContext?.choices?.length && rememberedCatalog?.brief && rememberedCatalog.pendingProducts &&
     specialistExecution.taskKind !== "human_handoff" && specialistExecution.allowedTools.includes("knowledge_read") &&
     isCoolingComparison(inboundText)) {
-    const comparison = await lookupConversationCatalog({
+    const comparison = await readStore({
       tenantId, chatId, leadId, commercialSelectionId: catalogCommercialSelectionId,
       inboundText, context: chatData.commerceConversationContext, rollout: aiConfig.rollout,
       previousMessages: catalogPreviousMessages, hasReplied: true, finalAttempt: true,
@@ -6140,8 +6150,19 @@ export async function handleIncomingMessage(
     ? offered.searchQuery : literalItem;
   if (requestedItem && offered && !offered.aliasResolution?.matches?.length &&
       [offered.productName, ...(offered.pendingProducts || []).map(item=>item.name)]
-        .some(name => name && !matchesNamedRequest(requestedItem,name))) {
+        .some(name => name && !matchesNamedRequest(liveCatalogTurn?.verifiedTitleQuery || requestedItem,name))) {
     liveCatalogTurn = catalogTurnFallback("product_required","Não consegui confirmar o modelo que você pediu na loja. Você tem uma referência dele?");
+  }
+  if (pilotHandoffPaused && liveCatalogTurn && !confirmedTeamHandoff && !shouldHandoff(inboundText) &&
+      !matchesEscalationTopic(inboundText,aiConfig.escalationTopics) && specialistExecution.taskKind !== "human_handoff" &&
+      (liveCatalogTurn.decision === "handoff" || ["alias_unresolved","lookup_unavailable"].includes(liveCatalogTurn.status))) {
+    const status = liveCatalogTurn.status;
+    const responseText = status === "alternatives_declined" ? "Tudo bem, deixei essas opções de lado." :
+      ["lookup_unavailable","search_incomplete","stale","incomplete"].includes(status)
+        ? "Não consegui consultar todos os dados da loja agora. Pode me pedir para tentar de novo daqui a pouco."
+        : status === "out_of_stock" ? "Essa opção está sem estoque. Quer conferir outro modelo?"
+        : "Não consegui confirmar esse modelo na loja. Você tem o nome que aparece no site ou quer ver outras opções?";
+    liveCatalogTurn = { ...liveCatalogTurn, decision:"ask_more", responseText, nextAction:"aguardar_cliente" };
   }
   const safeTestFallback = !customerSetsTiming && exclusiveTestNeedsHumanFallback({
     rollout: aiConfig.rollout, tenantId, chatId, inboundText,
@@ -6219,8 +6240,14 @@ export async function handleIncomingMessage(
       }
     : conversationalChoice);
   const allowInferredBudget = !previousBudgetTurn || !isUnconfirmedConversationTurn(previousBudgetTurn);
-  const extractedFields = exercise ? null : mergeExtractedFieldsForCrm(heuristicExtractedFields,
+  const topicRequest = liveCatalogTurn && !exercise && (messageType === "text" || trustedAudioText)
+    ? namedGarmentSearch(listSubject || inboundText) : null;
+  const selectedContext = liveCatalogTurn?.context;
+  const selectedModel = selectedContext?.productId && !selectedContext.pendingProducts ? selectedContext.productName : null;
+  const topic = sanitizeText(selectedModel || topicRequest,120);
+  const baseFields = exercise ? null : mergeExtractedFieldsForCrm(heuristicExtractedFields,
     liveCatalogTurn ? undefined : llmResult?.extractedFields, allowInferredBudget, inboundText) || null;
+  const extractedFields = topic && !exercise ? { ...baseFields, activeTopic:topic } as Record<string,string> : baseFields;
   // The passive CRM observer records the draft recipient under its own purpose.
   if (contractContact && extractedFields) {
     delete extractedFields.email;
@@ -6310,7 +6337,10 @@ export async function handleIncomingMessage(
     return specialist.allowedTools.includes("crm_write") &&
       actionPlanAllows(compileAiActionPlan({ ...actionInput, specialist }), "update_crm_context");
   })();
-  const nextAction = liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
+  const nextAction = liveCatalogTurn?.context?.pendingProducts?.length ? "aguardar_escolha_modelo" :
+    liveCatalogTurn?.status === "selection_required" ? "confirmar_variante" :
+    liveCatalogTurn ? choice.nextAction : plannerDecision.nextAction || choice.nextAction;
+  if (topic && liveCatalogTurn) plannerDecision.nextAction = nextAction;
   const usedDeterministicReply = directPublishedReply || documentedDetailReply || responsibilityFallback || confirmedTeamHandoff || customerSetsTiming;
   const effectiveProvider = usedDeterministicReply ? "altum_rules" : llmResult?.provider || runtimeProvider;
   const effectiveModel = usedDeterministicReply ? "altum_rules_v1" : llmResult?.model || runtimeModel;
@@ -6814,18 +6844,23 @@ await completeHandlerEffects({ tenantId, chatId, messageId, result: { decision: 
     }
     // The owner can suspend transfers while evaluating the single-chat pilot.
     // Never replace a required escalation with an unverified sales answer.
-    if (aiConfig.rollout.exclusiveTest?.chatIds.length === 1 &&
-        aiConfig.rollout.exclusiveTest.chatIds[0] === chatId &&
-        aiConfig.rollout.exclusiveTest.tenantId === tenantId && tenantSettings.ai?.pilotHandoffPaused === true) {
+    if (pilotHandoffPaused) {
       const reason = "pilot_handoff_paused";
+      const canAcknowledge = shouldUseWhatsApp && whatsappChannel && rolloutDecision.shouldRespond &&
+        !aiConfig.responsePaused && !usageGuardTriggered && !customerSetsTiming &&
+        (!isOfficialWhatsAppProvider(whatsappChannel.provider) || !isWhatsAppServiceWindowClosed(chatData.lastClientMessageAt));
+      const text = canAcknowledge ? "O atendimento humano está pausado e não consegui transferir a conversa. Posso continuar te ajudando por aqui." : "";
+      if (text) await deliverAiConversationText({ tenantId, chatId, sourceMessageId:messageId,
+        conversationFence, slot:"primary", text, agentName:agentDisplayName });
+      const decision = text ? "respond" as const : "skip" as const;
       await saveAiLog({
-        logDocId, tenantId, chatId, messageId, leadId, decision: "skip", reason, inboundText,
-        outboundText: "", toolCalls: ["tenant_settings.ai.pilotHandoffPaused"],
+        logDocId, tenantId, chatId, messageId, leadId, decision, reason, inboundText,
+        outboundText: text, toolCalls: ["tenant_settings.ai.pilotHandoffPaused"],
         provider: effectiveProvider, model: effectiveModel, latencyMs: Date.now() - startedAt,
         tier: aiConfig.tier, autonomyMode: aiConfig.autonomyMode, reasoningLevel: aiConfig.reasoningLevel,
         responseStyle: aiConfig.responseStyle,
       });
-      return { decision: "skip", reason };
+      return { decision, reason };
     }
     const conversationLink = buildConversationLink(tenantId, chatId);
     const summaryBullets = summarizeForResponsible(conversation);
@@ -7600,6 +7635,8 @@ const handlerEffects: HandlerEffect[] = [];
     verifiedDelivery: hasVerifiedCommercialFactSource("delivery", kbDocs),
     catalogProductNames: liveCatalogTurn?.context?.pendingProducts?.map(item=>item.name) ||
       (liveCatalogTurn?.context?.productName ? [liveCatalogTurn.context.productName] : []),
+    handoffUnavailable: pilotHandoffPaused,
+    verifiedTitleQuery: liveCatalogTurn?.verifiedTitleQuery,
     catalogAliasVerified: !!liveCatalogTurn?.context?.aliasResolution?.matches?.length,
     allowConversationParts: Boolean(serviceProfile && !liveCatalogTurn && !appointmentReply && !checkoutStandaloneText &&
       !customerSetsTiming && !voiceRequestedThisTurn && !whatsappServiceWindowClosed &&
@@ -7627,6 +7664,7 @@ const handlerEffects: HandlerEffect[] = [];
       .join(",");
   }
   quality = scoreAltumConversationQuality({
+    catalogStatus: liveCatalogTurn?.status,
     blockedReasons: responseComposition.receipt.blockedReasons,
     inboundText,
     outboundText: finalOutboundText,
@@ -7643,6 +7681,9 @@ const handlerEffects: HandlerEffect[] = [];
       ? new Date(finalKnowledge.readAt + PUBLISHED_PRICE_MAX_AGE_MS) : undefined;
   if (liveCatalogTurn) {
     await saveConversationCatalogInterest({ tenantId, chatId, leadId, messageId, turn: liveCatalogTurn, conversationFence,
+      inquiry: topicRequest && conversationFence && tenantEntitlements.modules.crm &&
+        specialistExecution.allowedTools.includes("crm_write") && actionPlanAllows(actionPlan,"update_crm_context")
+        ? { topic:topicRequest, nextAction } : undefined,
       allowCrmWrite: canRecordCatalogInterest,
     });
   }
@@ -7868,7 +7909,7 @@ const handlerEffects: HandlerEffect[] = [];
     }
   }
 
-  if (leadId && (liveCatalogTurn?.status === "lookup_unavailable" || liveCatalogTurn?.status === "product_photos_unavailable" ||
+  if (!pilotHandoffPaused && leadId && (liveCatalogTurn?.status === "lookup_unavailable" || liveCatalogTurn?.status === "product_photos_unavailable" ||
         responseComposition.receipt.blockedReasons.includes("catalog_subject_mismatch"))) {
     await createAiInternalNotificationOnce({
       tenantId,chatId,leadId,type:"ai_catalog_request_unresolved",severity:"warning",
@@ -7911,7 +7952,15 @@ const handlerEffects: HandlerEffect[] = [];
     proposalStyle: aiConfig.commercialBrain.proposalStyle,
   });
 
-const handlerEffects: HandlerEffect[] = [];
+  const resolvedSummary = topic && liveCatalogTurn
+    ? [selectedModel ? "Modelo em consulta: " + topic : "Procura: " + topic,
+       ...Object.entries(selectedContext?.selection || {}).map(([k,v])=>k+": "+v),
+       selectedContext?.pendingProducts?.length ? "Aguardando escolha do modelo." :
+       !selectedModel ? "Modelo ainda não confirmado." :
+       liveCatalogTurn.reason === "shopify_live_purchase_link" ? "Link de compra solicitado. Pagamento não confirmado." :
+       "Interesse em produto, sem confirmação de compra."].join(" · ")
+    : llmResult?.memorySummary || null;
+  const handlerEffects: HandlerEffect[] = [];
       handlerEffects.push({ kind: "log", input: { logDocId, data: buildAiLogData({
     logDocId,
       tenantId,
@@ -7927,7 +7976,7 @@ const handlerEffects: HandlerEffect[] = [];
       "offer_engine",
       "chat_state",
       "tenant_settings.ai",
-      ...(liveCatalogTurn?.checkedAt ? ["shopify_live_read"] : []),
+      ...(liveCatalogTurn?.checkedAt ? ["shopify_live_read"] : catalogReads ? ["catalog_resolution_attempted"] : []),
       ...(catalogPhotosDelivered ? ["shopify_photos_sent"] : []),
       ...(secondaryResponseSent ? ["secondary_text_sent"] : []),
       ...(directPublishedReply ? ["published_policy_reply"] : []),
@@ -7966,6 +8015,7 @@ const handlerEffects: HandlerEffect[] = [];
     ...(serviceProfile ? {responseTimingMs:{
       receivedToHandler: Math.max(0,startedAt-(toDate(incomingMessage.receivedAt)?.getTime() ?? startedAt)),
       preflight:enrichmentStartedAt-startedAt, enrichment:enrichmentEndedAt-enrichmentStartedAt,
+      catalogRead:catalogReadMs,
       context:resolutionStartedAt-enrichmentEndedAt, resolution:resolutionEndedAt-resolutionStartedAt,
       validation:deliveryStartedAt-resolutionEndedAt, delivery:deliveryEndedAt-deliveryStartedAt,
     }} : {}),
@@ -7983,7 +8033,7 @@ const handlerEffects: HandlerEffect[] = [];
     objectionType: plannerDecision.objectionType || null,
     commercialTemperature: plannerDecision.commercialTemperature || null,
     llmTurnGoal: llmResult?.turnGoal || null,
-    llmMemorySummary: llmResult?.memorySummary || null,
+    llmMemorySummary: resolvedSummary,
     conversationLedBy: choice.ledBy,
     qualityScore: quality.score,
     qualityNotes: quality.notes,
@@ -8126,7 +8176,7 @@ const handlerEffects: HandlerEffect[] = [];
 
   const openQuestionForMemory = countConversationQuestions(finalOutboundText) ? finalOutboundText : "";
   const conversationSummary = buildPersistentConversationSummary({
-    llmMemorySummary: llmResult?.memorySummary || null,
+    llmMemorySummary: resolvedSummary,
     preferredName: preferredContactName || null,
     leadTone: extractedFields?.leadTone || runtimeState?.leadTone || leadMemory?.leadTone || null,
     activeTopic: turnPolicy.resetCommercialTopic
@@ -8158,7 +8208,7 @@ const handlerEffects: HandlerEffect[] = [];
     recommendedOffer: recommendedOfferResolved,
     objectionType: plannerDecision.objectionType || null,
     turnGoal: llmResult?.turnGoal || null,
-    memorySummary: llmResult?.memorySummary || null,
+    memorySummary: resolvedSummary,
     summary: conversationSummary,
     extractedFields,
     sourceOccurredAtMs: relationshipOccurredAtMs,
@@ -8184,7 +8234,7 @@ const handlerEffects: HandlerEffect[] = [];
       activeTopic: extractedFields?.activeTopic || runtimeState?.activeTopic || null,
       openQuestion: openQuestionForMemory,
       conversationMaturity: plannerDecision.stateAfter,
-      memorySummary: llmResult?.memorySummary || null,
+      memorySummary: resolvedSummary,
       summary: conversationSummary,
       inboundText,
       sourceOccurredAtMs: relationshipOccurredAtMs,

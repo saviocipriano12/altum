@@ -49,7 +49,9 @@ export async function prepareConversationProjectionEffects(tx: FirebaseFirestore
       chatGeneration: generation(plan.fence.chatGeneration).join(":"), chatCreatedAtMs: plan.fence.chatGeneration.toMillis(), selectionId: plan.fence.selectionId,
     } : null;
   const resolvedTasks = occurrence ? pending.docs.flatMap(doc => {
-    const resolution = resolveJourneyTask(doc.data(), doc.createTime.toMillis(), occurrence);
+    const replacingReply = taskPlans.some(({task}) => task.reasonCode === "sales_journey_reply_now" &&
+      task.taskKey === doc.get("taskKey"));
+    const resolution = resolveJourneyTask(doc.data(), doc.createTime.toMillis(), occurrence, replacingReply);
     return resolution ? [{ doc, ...resolution }] : [];
   }) : [];
   const resolvedIds = new Set(resolvedTasks.map(item => item.doc.id));
@@ -81,7 +83,7 @@ export async function prepareConversationProjectionEffects(tx: FirebaseFirestore
       }, doc.data()));
       tx.create(leadRef.collection("events").doc(`task_journey_resolved_${doc.id}_${version}`), {
         tenantId, type: "task_status_update", taskId: doc.id, status,
-        title: status === "done" ? "Contato registrado na conversa" : reason === "waiting_restarted"
+        title: reason === "newer_inbound" ? "Pendência atualizada pela nova mensagem do cliente" : status === "done" ? "Contato registrado na conversa" : reason === "waiting_restarted"
           ? "Espera atualizada após nova mensagem" : "Retorno dispensado após resposta do cliente",
         detail: typeof doc.get("title") === "string" ? doc.get("title") : "Tarefa automática de atendimento",
         reasonCode: reason, evidenceMessageId: messageId, sourceChatId: chatId,

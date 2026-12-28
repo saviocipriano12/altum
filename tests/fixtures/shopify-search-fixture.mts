@@ -11,6 +11,7 @@ export function fixtureShopifySearch(query: string, product: { title: string; st
     const match = /^(title|tag|status):(.+)$/.exec(token || ""); if (!match) throw Error("Invalid fixture query");
     const raw = match[2].replace(/^"|"$/g, ""), prefix = raw.endsWith("*"), term = fold(prefix ? raw.slice(0, -1) : raw);
     const values = match[1] === "title" ? fold(product.title).match(/[\p{L}\p{N}/-]+/gu) || [] : match[1] === "tag" ? (product.tags || []).map(fold) : [fold(product.status)];
+    if (match[1] === "tag" && prefix) return false;
     return values.some(value => prefix ? value.startsWith(term) : value === term);
   };
   const and = (): boolean => { let result = atom(); while (tokens[cursor] === "AND") { cursor++; const right = atom(); result = result && right; } return result; };

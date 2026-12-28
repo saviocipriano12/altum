@@ -41,7 +41,7 @@ test("a team in the current request is literal evidence, support and refusals ar
 
 test("the pilot credits admission latency only on complete, fresh WhatsApp turns",()=>{
   const delay = (text:string,elapsed:number,type="text",debounceMs=3500)=>pilotSettleDelay({nowMs:50_000,savedAtMs:50_000-elapsed,type,text,debounceMs});
-  assert.equal(delay("Olá",1100),900);
+  assert.equal(delay("Olá",1100),600);
   assert.equal(delay("Tem foto?",1300),700);
   assert.equal(delay("",2300,"audio"),600);
   assert.equal(delay("Tem foto?",1200,"text",0),0);

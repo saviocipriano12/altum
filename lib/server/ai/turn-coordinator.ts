@@ -38,7 +38,8 @@ export function pilotSettleDelay(input: {
   const elapsed = Math.max(0, nowMs - savedAtMs);
   // Leave a final coalescing margin even when admission (e.g. a voice
   // upload) took longer than the whole observation window.
-  return Math.min(debounceMs, Math.max(600, 2_000 - elapsed));
+  const wait = input.type === "text" && /^(?:oi|ol[aá]|bom dia|boa tarde|boa noite)[!. ]*$/i.test(text) ? 1_300 : 2_000;
+  return Math.min(debounceMs, Math.max(600, wait - elapsed));
 }
 
 export function remainingConversationSettleMs(input: {

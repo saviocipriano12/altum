@@ -125,3 +125,14 @@ test("audit failure rolls back completion and retry records exactly one resoluti
   assert.equal((await f.firstContact.ref.get()).get("status"), "canceled");
   assert.equal((await f.lead.collection("events").where("taskId", "==", f.firstContact.id).where("reasonCode", "==", "customer_replied").get()).size, 1);
 });
+
+test("only one untouched reply task tracks the latest unanswered client message", async () => {
+  const f=await fixture();
+  for (const text of ["Olá", "Tem camisa do Flamengo?"]) {
+    const message = await f.message("client",{text});
+    await observe({tenantId,chatId:f.chat.id,messageId:message.id});
+    const pending=(await f.tasks()).docs.filter(d=>d.get("status")==="pending" && d.get("reasonCode")==="sales_journey_reply_now");
+    assert.equal(pending.length,1);
+    assert.equal(pending[0].get("sourceMessageId"),message.id);
+  }
+});

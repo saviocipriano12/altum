@@ -43,7 +43,7 @@ export function serviceOpening(text:string, previousBuyerText:string|undefined, 
   const value = fold(text);
   const fresh = !previousBuyerText || (hours ?? 0) >= 24;
   if (fresh && greeting.test(value)) {
-    return value.endsWith("tudo bem") ? "Oi! Tudo bem por aqui, e com você?" : "Olá! Tudo bem?";
+    return value.endsWith("tudo bem") ? "Oi! Tudo bem por aqui. Como posso te ajudar?" : "Olá! Como posso te ajudar hoje?";
   }
   // Let the contextual planner handle introductions during an active negotiation.
   if (!fresh && !greeting.test(fold(previousBuyerText || ""))) return null;

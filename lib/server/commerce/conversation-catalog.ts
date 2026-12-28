@@ -6,13 +6,14 @@ import { connectionConfigFromDoc, getCommerceProvider, readCommerceCredentials }
 import type { AiConversationRollout } from "@/lib/ai-conversation-rollout";
 import { isExplicitAiTestConversation } from "@/lib/ai-exclusive-test-safety";
 import { merchantAliasSearch, matchingMerchantTag } from "@/lib/catalog-merchant-alias";
-import { allowedSearchTerms, matchesCatalogAudience } from "@/lib/catalog-product-audience";
+import { allowedSearchTerms, matchesCatalogAudience, withoutAudienceTerms } from "@/lib/catalog-product-audience";
 import { acceptsRecommendation, buyerCeiling, guidedOptions, hasShoppingConstraints, isMenuReference, itemCents, newRecipient, quoteSubtotal, requestedUnits, shoppingTitle } from "@/lib/catalog-discovery";
 import { budgetScenario, isCoolingComparison, namedMenuPrice, priceReference } from "@/lib/catalog-discovery";
 import { alternateSizeInquiry, checkAlternateSize, menuChoice } from "@/lib/shopify-conversation-catalog";
 import { shopifyConnectionLease, assertShopifyConnectionLease } from "./shopify-connection-authority";
 import { availableDisplayedModels, declinesOnlyLink, displayedChoice, asksToSeeModels, alternativeGarmentTitle, pairedGarmentSearch, garmentConstraints, matchesNamedRequest, namedUniformChoice, catalogPhotosDeclined, photoMenuChoice, asksForModelSizes, confirmedModelSizes, namedGarmentSearch, declinesLink, requestsCatalogPhotos } from "@/lib/shopify-conversation-catalog";
 import { matchesConversationCommercialFence, type ConversationCommercialFence } from "@/lib/server/crm/conversation-commercial-context";
+import { shopifyVariantProductUrl } from "@/lib/shopify-live-catalog";
 import { catalogSearchPhrase, catalogTurnFallback, isCatalogTurn, resolveCatalogConversation,
   collarInquiry, readCollar, productDimensionQuestion, readProductDimension,
   usableCommerceContext, selectedCatalogIntent, applySelectedCatalogSize, isLiveCatalogPilotAllowed, catalogFollowup, catalogSocialReply, wantsStoreWebsite,
@@ -192,7 +193,7 @@ export async function lookupConversationCatalog(input: {
       if (fresh.some(row => row.connectionId !== connection.id || row.source !== "shopify_live" ||
           !Number.isFinite(Date.parse(row.checkedAt)) || Date.now() - Date.parse(row.checkedAt) > 30_000 ||
           Date.parse(row.checkedAt) > Date.now())) return unavailable();
-      const options = fresh.map((row, i) => row.products.filter(p => matchesNamedRequest(paired[i],p.name) &&
+      const options = fresh.map((row, i) => row.products.filter(p => matchesNamedRequest(withoutAudienceTerms(paired[i]),p.name) &&
         matchesCatalogAudience(p,input.inboundText) && confirmedModelSizes(p).length > 0).slice(0,2));
       const models = [...new Map(options.flat().map(item => [item.id,item])).values()];
       const checkedAt = new Date(Math.min(...fresh.map(row => Date.parse(row.checkedAt)))).toISOString();
@@ -238,7 +239,7 @@ export async function lookupConversationCatalog(input: {
       // entirely different names, so rebuild that one from the customer request.
       const current = compatiblePrevious.pendingProducts.flatMap(item=>products.filter(p=>p.id===item.id));
       const models = (repeatList ? current.filter(p=>p.status==="ACTIVE" && p.onlineStoreUrl && p.variantsComplete && p.variants.some(v=>v.availability==="in_stock"))
-        : current.length ? current : products.filter(p=>!literalMenu || matchesNamedRequest(menuSearch,p.name))).slice(0,4);
+        : current.length ? current : products.filter(p=>!literalMenu || matchesNamedRequest(withoutAudienceTerms(menuSearch),p.name))).slice(0,4);
       if (!models.length) return unavailable();
       if (repeatList) {
         const rows=models.map((p,i)=>{
@@ -275,7 +276,10 @@ export async function lookupConversationCatalog(input: {
     if (websiteRequested) return present(resolveStoreWebsite(catalog, compatiblePrevious));
     // A planner may omit an audience word from its search. The customer's
     // current explicit requirement still filters every returned candidate.
-    catalog = { ...catalog, products: catalog.products.filter(product => matchesCatalogAudience(product, input.inboundText)) };
+    const priorRequest = followup.productId && compatiblePrevious?.connectionId === connection.id
+      ? compatiblePrevious.requestedText : undefined;
+    catalog = { ...catalog, products: catalog.products.filter(product => matchesCatalogAudience(product, input.inboundText) &&
+      (!priorRequest || matchesCatalogAudience(product, priorRequest))) };
     if (guided && /\bcamisas?\b/i.test(input.inboundText)) {
       catalog = {...catalog,products:catalog.products.filter(p=>
         /\bcamisas?\b/i.test(p.name) || p.tagsComplete && p.tags?.some(tag=>/^camisas?$/i.test(tag)))};
@@ -330,7 +334,7 @@ export async function lookupConversationCatalog(input: {
       const age = Date.now()-Date.parse(other.checkedAt);
       if (other.connectionId !== connection.id || other.source !== "shopify_live" ||
           !Number.isFinite(age) || age < 0 || age > 30_000) return unavailable();
-      const matches = other.products.filter(p=>matchesNamedRequest(alternate,p.name) &&
+      const matches = other.products.filter(p=>matchesNamedRequest(withoutAudienceTerms(alternate),p.name) &&
         matchesCatalogAudience(p,input.inboundText) && p.status==="ACTIVE" && p.onlineStoreUrl &&
         p.variantsComplete && p.variants.some(v=>v.availability==="in_stock") &&
         p.name.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase().split(/[^a-z0-9]+/).includes(alternate.split(" ")[0]));
@@ -343,8 +347,13 @@ export async function lookupConversationCatalog(input: {
       }
     }
     if(literalSearch && !aliasResolution){
-      const required=alternate && query===alternate ? alternate : literalSearch;
+      const required=withoutAudienceTerms(alternate && query===alternate ? alternate : literalSearch);
       catalog={...catalog,products:catalog.products.filter(p=>matchesNamedRequest(required,p.name))};
+    }
+    if (literalSearch && catalog.products.length > 1) {
+      const available = catalog.products.filter(p => p.status === "ACTIVE" && p.onlineStoreUrl &&
+        p.variantsComplete && p.variants.some(v => v.availability === "in_stock"));
+      if (available.length !== catalog.products.length) catalog = { ...catalog, products: available, productsComplete: false };
     }
     if(literalSearch && constraints.ceiling!==null){
       const limit=constraints.ceiling;
@@ -375,7 +384,11 @@ export async function lookupConversationCatalog(input: {
       ? (compatiblePrevious?.requestedText || "").replace(/(?<![\p{L}\p{M}\d])(pp|p|m|g|gg|xg|xgg|s|l|xl|xxl|[2-4]xl)(?![\p{L}\p{M}\d])/giu, "") : compatiblePrevious?.requestedText || "";
     const effectiveText = followup.productId || followup.query ? `${oldRequest} ${input.inboundText}` : requestText;
     const brief = followup.productId ? compatiblePrevious?.brief : null;
-    const size = explicitPick?.size || (selectionIntent?.kind === "size" ? selectionIntent.value : literalSearch ? undefined : input.requestedSize || brief?.size);
+    // A change between items of this same menu carries only a confirmed apparel size.
+    const menuSize = redisplay && explicitPick && bound && bound.connectionId === connection.id &&
+      bound.shownOptions?.every(item => /\bcamisas?\b/i.test(item.name))
+      ? Object.entries(bound.selection).find(([key])=>/^(tamanho|size)$/i.test(key))?.[1] : undefined;
+    const size = explicitPick?.size || menuSize || (selectionIntent?.kind === "size" ? selectionIntent.value : literalSearch ? undefined : input.requestedSize || brief?.size);
     if (!noLink && correctingLink && compatiblePrevious && catalog.products.length === 1) {
       const prior = resolveCatalogConversation({ catalog, inboundText: "", previous: compatiblePrevious, purchaseLinkRequested: true });
       const url = prior.verifiedUrls?.[0];
@@ -429,6 +442,7 @@ export async function lookupConversationCatalog(input: {
     if (turn.context?.productId && followup.productId===turn.context.productId && !turn.context.pendingProducts &&
         displayed?.some(p=>p.id===turn.context?.productId)) {
       turn.context.shownOptions=displayed;
+      if (compatiblePrevious?.requestedText) turn.context.requestedText=compatiblePrevious.requestedText;
       if (compatiblePrevious?.searchQuery) turn.context.searchQuery=compatiblePrevious.searchQuery;
     }
     // Keep the buyer's size fixed. Only compare items already shown to this
@@ -544,7 +558,11 @@ export async function lookupConversationCatalog(input: {
         const newChoice=Object.entries(turn.context.selection).some(([key,value])=>compatiblePrevious.selection[key]!==value);
         if (newChoice && turn.context.awaitingPurchaseLink && !declinesLink(input.inboundText) && !/\b(?:valor|pre[çc]o|quanto)\b/i.test(input.inboundText))
           turn.responseText+="\n\nQuer que eu te mande o link para comprar?";
-        else turn.context.awaitingPurchaseLink=false;
+        else if (selectionIntent?.kind === "recheck" && selectionIntent.priceQuestion && !noLink &&
+            shopifyVariantProductUrl(catalog.products.find(p=>p.id===compatiblePrevious.productId)?.onlineStoreUrl || "",turn.variantId)) {
+          turn.context.awaitingPurchaseLink = true;
+          if (!compatiblePrevious.awaitingPurchaseLink) turn.responseText+="\n\nQuer o link desse modelo?";
+        } else turn.context.awaitingPurchaseLink=false;
       }
     }
     if (alternate && query===alternate && turn.context?.pendingProducts?.length) {
@@ -553,6 +571,33 @@ export async function lookupConversationCatalog(input: {
         "\n\nQuer ver uma foto ou conferir os tamanhos de algum deles?";
     }
     if (turn.context && aliasResolution) turn.context.aliasResolution = aliasResolution;
+    // Only grant title evidence for this read, never for an old menu or a model guess.
+    if (literalSearch && !aliasResolution && turn.context && turn.checkedAt === catalog.checkedAt &&
+        catalog.connectionId === connection.id && catalog.source === "shopify_live") {
+      const required = withoutAudienceTerms(alternate && query === alternate ? alternate : literalSearch);
+      const displayed = turn.context.pendingProducts || [{id:turn.context.productId, name:turn.context.productName}];
+      if (displayed.length && displayed.every(item => catalog.products.some(p => p.id === item.id &&
+          p.name.slice(0,300) === item.name && matchesCatalogAudience(p,input.inboundText) && matchesNamedRequest(required,p.name)))) {
+        turn.verifiedTitleQuery = required;
+      }
+    }
+    if (exclusiveTest && turn.verifiedTitleQuery && turn.status === "product_selection" &&
+        turn.context?.pendingProducts?.length && catalog.currency === "BRL" && !alternate) {
+      const lines = turn.context.pendingProducts.map(({id,name},index) => {
+        const model = catalog.products.find(p => p.id === id);
+        if (!model?.onlineStoreUrl || !model.variantsComplete || model.status !== "ACTIVE") return null;
+        const prices = model.variants.filter(v => v.availability === "in_stock").map(v => itemCents(v.price));
+        const cents = prices[0];
+        if (!cents || cents <= 0 || prices.some(value => value !== cents)) return null;
+        return (index+1)+") "+productDisplayName(name)+" · "+(cents/100).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+      });
+      if (lines.every(Boolean)) {
+        turn.responseText = (namedSize ? "Encontrei estas opções no tamanho "+namedSize+"." : "Encontrei estas opções na loja.")+
+          "\n\n"+lines.join("\n")+"\n\nQual você quer ver? Pode me dizer o número.";
+        turn.verifiedPrice = true;
+        turn.verifiedInventory = true;
+      }
+    }
     if (turn.context && query) turn.context.searchQuery = query;
     if (aliasResolution && !catalog.products.length) return present({ ...turn, decision: "ask_more",
       status: "alias_unresolved", reason: "shopify_live_alias_unresolved", verifiedPrice: false, verifiedInventory: false,
@@ -607,6 +652,7 @@ export async function lookupConversationCatalog(input: {
 export async function saveConversationCatalogInterest(input: {
   tenantId: string; chatId: string; leadId?: string | null; messageId: string;
   turn: CommerceConversationTurn; allowCrmWrite: boolean;
+  inquiry?: { topic:string; nextAction:string };
   conversationFence?: ConversationCommercialFence;
 }) {
   if (!input.turn.context) return;
@@ -626,6 +672,10 @@ export async function saveConversationCatalogInterest(input: {
       ...(selection?.mode === "opportunity" && selection?.leadId === input.leadId && typeof selection?.id === "string"
         ? { commercialSelectionId: selection.id } : {}) } : input.turn.context!;
     transaction.update(chatRef, { commerceConversationContext: boundContext });
+    if (sameLead && input.conversationFence && input.inquiry && leadRef) {
+      transaction.update(leadRef,{ commerceInquiry: { ...input.inquiry, source:"buyer", chatId:input.chatId,
+        messageId:input.messageId, status:input.turn.status, updatedAt:FieldValue.serverTimestamp() } });
+    }
     if (!input.turn.context!.productId || input.turn.context!.pendingProducts || input.turn.status === "selection_deferred") return;
     if (!sameLead || !input.allowCrmWrite || !leadRef) return;
     const interest = { ...boundContext, variantId: input.turn.variantId, source: "shopify_live",

@@ -529,3 +529,9 @@ test("a verified budget and goal can be repeated together without accepting a qu
   const altered = composeAiResponse({ inboundText, verifiedBuyerBudgetReply, draftText: verifiedBuyerBudgetReply + " A implantação custa R$ 5 mil." });
   assert.ok(altered.receipt.blockedReasons.includes("unverified_price"));
 });
+
+test("paused pilot retains the answer without offering an unavailable handoff",()=>{
+  const reply=composeAiResponse({inboundText:"Tem esse modelo?",draftText:"Não consegui confirmar esse modelo. Posso pedir à equipe para verificar?",handoffUnavailable:true});
+  assert.match(reply.text,/Não consegui confirmar/);
+  assert.doesNotMatch(reply.text,/equipe|vendedor|chamar/);
+});

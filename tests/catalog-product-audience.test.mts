@@ -8,6 +8,7 @@ const request = "Quero uma camisa masculina do Clube Aurora";
 const product = { id: "gid://shopify/Product/700", name: "Camisa Clube Aurora Titular", tags: ["masculina"], tagsComplete: true };
 test("merchant audience tags are usable without inventing missing title attributes", () => {
   assert.equal(matchesCatalogAudience(product, request), true);
+  assert.equal(matchesCatalogAudience({ ...product, tags:["masculina","infantil"] }, request),false);
   assert.equal(matchesCatalogAudience({ ...product, tags: ["feminina"] }, request), false);
   assert.equal(matchesCatalogAudience({ ...product, tags: [] }, request), false);
   assert.equal(matchesCatalogAudience({ ...product, tagsComplete: false }, request), false);
@@ -20,7 +21,7 @@ test("merchant audience tags are usable without inventing missing title attribut
 });
 test("the actual compiled search finds tag-only classification and retains the requested club", () => {
   const query = buildShopifyCatalogSearch("camisa Clube Aurora masculina");
-  assert.match(query, /title:Clube\* AND title:Aurora\*/); assert.match(query, /tag:masculin\*/);
+  assert.match(query, /title:Clube\* AND title:Aurora\*/); assert.match(query, /tag:masculina\b/); assert.doesNotMatch(query, /tag:\w+\*/);
   assert.equal(fixtureShopifySearch(query, { title: product.name, tags: product.tags, status: "ACTIVE" }), true);
   assert.equal(fixtureShopifySearch(query, { title: product.name, tags: ["feminina"], status: "ACTIVE" }), false);
   assert.equal(fixtureShopifySearch(query, { title: "Camisa Clube Boreal", tags: product.tags, status: "ACTIVE" }), false);
