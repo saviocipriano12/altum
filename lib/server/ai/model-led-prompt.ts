@@ -43,6 +43,7 @@ export function buildModelLedConversationMessages(input: ConversationAgentInput)
   const context = {
     business: input.tenantContext?.businessPrompt || input.businessSummary || null,
     role: input.assistantRole, objective: input.objective, tone: input.toneOfVoice,
+    ...(input.serviceProfile && input.serviceDeadlineMs != null ? { buyerFirstName: input.contactName || null } : {}),
     desiredQualification: input.mandatoryQuestions || [], escalationTopics: input.escalationTopics || [],
     responseStyle: input.responseStyle, responseFormat: input.plannedResponseFormat,
     runtimeReference: input.runtimeStateSummary || null, memoryReference: input.leadMemorySummary || null,

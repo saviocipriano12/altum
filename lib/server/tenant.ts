@@ -114,6 +114,7 @@ export type TenantSettings = {
     responsiblePhone?: string;
     handoffNotifyEnabled?: boolean;
     pilotHandoffPaused?: boolean;
+    shirtStoreReception?: { brand: string };
     handoffNotifyPhones?: string[] | string;
     guardrails?: string[] | string;
     mandatoryQuestions?: string[] | string;

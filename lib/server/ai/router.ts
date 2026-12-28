@@ -84,6 +84,7 @@ export type ConversationAgentInput = {
   preferredProviders: AltumAiProvider[];
   modelLedConversation?: boolean;
   serviceProfile?:ServiceProfile;
+  serviceDeadlineMs?:number;
   commerceContext?: Record<string, unknown>;
   verifiedCatalogReply?: Record<string, unknown>;
   toolFeedback?: Record<string, unknown>;
@@ -555,19 +556,17 @@ function estimateUsage(provider: AltumAiProvider, model: string, prompts: string
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = AI_SPECIALIST_TIMEOUT_MS) {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timeout);
-  }
+  // A response can stall after the headers. Keep the signal alive through
+  // response.json() as well, within the worker's existing execution lease.
+  return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 async function callOpenAI(input: ConversationAgentInput, model: string) {
   const env = getProviderEnv("openai");
   if (!env.ready) return null;
   const messages = buildOpenAiConversationMessages(input);
+  const remaining = input.serviceDeadlineMs === undefined ? AI_SPECIALIST_TIMEOUT_MS : input.serviceDeadlineMs-Date.now();
+  if (remaining < 1) throw new Error("service timeout");
   const response = await fetchWithTimeout("https://api.openai.com/v1/chat/completions", {
     method: "POST",
     headers: {
@@ -580,7 +579,7 @@ async function callOpenAI(input: ConversationAgentInput, model: string) {
       response_format: input.modelLedConversation ? MODEL_LED_RESPONSE_FORMAT : { type: "json_object" },
       messages,
     }),
-  });
+  }, Math.min(remaining,AI_SPECIALIST_TIMEOUT_MS));
 
   if (!response.ok) {
     const payload = (await response.json().catch(() => ({}))) as {
